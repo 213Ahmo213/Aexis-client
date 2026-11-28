@@ -49,11 +49,11 @@ START_WAIT = 15  # oyun bu süreden önce kapanırsa "açılamadı" sayılır
 BUILTIN_BG = [("Gün batımı", "assets/bg1.jpg"), ("Gece", "assets/bg2.jpg"), ("Nether", "assets/bg_nether.jpg"),
               ("End", "assets/bg_end.jpg"), ("Mağara", "assets/bg_cave.jpg")]
 
-BG, SIDE, CARD, CARD2 = "#0a0e1a", "#0d1322", "#131a2d", "#1b2542"
+BG, SIDE, CARD, CARD2 = "#090d16", "#0d1322", "#131b2e", "#1b2640"
 ACC, ACC_H, TXT, MUT, RED = "#2bb6ff", "#6fcfff", "#e8eefc", "#8794b5", "#e5484d"
-W, H, RAIL, TOP = 1200, 720, 88, 64
-CW, CH = W - RAIL, H
-PILL, EDGE = "#0c1120", "#222b44"
+W, H, RAIL, RIGHT, TOP = 1200, 720, 64, 248, 46
+CW, CH = W - RAIL - RIGHT, H - TOP
+PILL, EDGE = "#0c1120", "#1f2a44"
 
 API = "https://api.modrinth.com/v2"
 UA = {"User-Agent": "AexisClient/1.0"}
@@ -241,44 +241,49 @@ class ModRow(ctk.CTkFrame):
         threading.Thread(target=run, daemon=True).start()
 
 
-NAV = [("home", "⌂", "Ana Sayfa"), ("store", "▦", "Modlar"), ("library", "▤", "Profiller"), ("servers", "☰", "Sunucular"),
-       ("downloads", "↓", "İndirmeler"), ("client", "⚡", "Client"), ("settings", "⚙", "Ayarlar")]
+NAV = [("home", "⌂", "Ana Sayfa"), ("store", "▦", "Modlar"), ("mods", "▤", "Modlarım"), ("servers", "☰", "Sunucular"),
+       ("downloads", "↓", "İndirmeler"), ("client", "⚡", "Client")]
+NAV_BOTTOM = [("settings", "⚙", "Ayarlar")]
+PAGE_NAMES = {k: t for k, _, t in NAV + NAV_BOTTOM}
+PAGE_NAMES["player"] = "Hesaplar"
 
 
 class ModCard(ModRow):
     """Modlar sayfasındaki ızgara kartı (kur/kaldır mantığı ModRow'dan gelir)."""
     def __init__(self, app, parent, hit):
-        ctk.CTkFrame.__init__(self, parent, fg_color=CARD, corner_radius=22)
+        ctk.CTkFrame.__init__(self, parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=EDGE)
         self.app, self.pid, self.title = app, hit.get("project_id") or hit.get("id"), hit["title"]
         top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x", padx=14, pady=(14, 4))
-        self.icon = ctk.CTkLabel(top, text="", image=app.ph, width=52, height=52)
+        top.pack(fill="x", padx=12, pady=(12, 4))
+        self.icon = ctk.CTkLabel(top, text="", image=app.ph, width=46, height=46)
         self.icon.pack(side="left")
-        app.load_icon(hit.get("icon_url"), self.icon)
+        app.load_icon(hit.get("icon_url"), self.icon, 46)
         tx = ctk.CTkFrame(top, fg_color="transparent")
         tx.pack(side="left", padx=10)
         t = hit["title"]
-        ctk.CTkLabel(tx, text=t[:22] + ("…" if len(t) > 22 else ""), font=app.f_b, text_color=TXT, anchor="w").pack(anchor="w")
-        ctk.CTkLabel(tx, text=f"{(hit.get('author') or '')[:16]}  ↓{fmt(hit.get('downloads', 0))}", font=app.f_s, text_color=MUT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(tx, text=t[:17] + ("…" if len(t) > 17 else ""), font=app.f_b, text_color=TXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(tx, text=f"{(hit.get('author') or '')[:14]}  ↓{fmt(hit.get('downloads', 0))}", font=app.f_s, text_color=MUT, anchor="w").pack(anchor="w")
         d = hit.get("description", "")
-        ctk.CTkLabel(self, text=d[:84] + ("…" if len(d) > 84 else ""), font=app.f_s, text_color=MUT, wraplength=290, justify="left",
-                     anchor="w", height=34).pack(fill="x", padx=16, pady=(2, 4))
-        self.btn = ctk.CTkButton(self, height=38, corner_radius=19, font=app.f_b, command=self.click)
-        self.btn.pack(fill="x", padx=14, pady=(4, 14))
+        ctk.CTkLabel(self, text=d[:68] + ("…" if len(d) > 68 else ""), font=app.f_s, text_color=MUT, wraplength=220, justify="left",
+                     anchor="w", height=34).pack(fill="x", padx=12, pady=(2, 4))
+        self.btn = ctk.CTkButton(self, height=34, corner_radius=14, font=app.f_b, command=self.click)
+        self.btn.pack(fill="x", padx=12, pady=(4, 12))
         self.refresh()
 
 
 class RailItem(ctk.CTkFrame):
-    """Sol menüdeki ikon + yazı (Lunar Client tarzı)."""
-    def __init__(self, parent, glyph, label, cmd):
-        super().__init__(parent, width=68, height=62, corner_radius=18, fg_color="transparent")
+    """Sol menüdeki kompakt ikon düğmesi ve aktif şerit göstergesi."""
+    def __init__(self, parent, glyph, label, cmd, on_hover=None):
+        super().__init__(parent, width=48, height=44, corner_radius=14, fg_color="transparent")
         self.pack_propagate(False)
         self.on = False
-        self.g = ctk.CTkLabel(self, text=glyph, font=ctk.CTkFont("Segoe UI Symbol", 20), text_color=MUT, cursor="hand2")
-        self.g.pack(pady=(8, 0))
-        self.l = ctk.CTkLabel(self, text=label, font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=MUT, cursor="hand2")
-        self.l.pack()
-        for w in (self, self.g, self.l):
+        self.label_text = label
+        self.on_hover = on_hover
+        self.bar = ctk.CTkFrame(self, width=3, height=20, corner_radius=2, fg_color="transparent")
+        self.bar.place(x=2, rely=0.5, anchor="w")
+        self.g = ctk.CTkLabel(self, text=glyph, font=ctk.CTkFont("Segoe UI Symbol", 19), text_color=MUT, cursor="hand2")
+        self.g.place(relx=0.5, rely=0.5, anchor="center")
+        for w in (self, self.g, self.bar):
             w.bind("<Button-1>", lambda e: cmd())
             w.bind("<Enter>", lambda e: self._hover(True))
             w.bind("<Leave>", lambda e: self._hover(False))
@@ -286,12 +291,14 @@ class RailItem(ctk.CTkFrame):
     def _hover(self, h):
         if not self.on:
             self.configure(fg_color=CARD if h else "transparent")
+        if self.on_hover:
+            self.on_hover(self.label_text if h else None, self)
 
     def set(self, on):
         self.on = on
         self.configure(fg_color=CARD2 if on else "transparent")
+        self.bar.configure(fg_color=ACC if on else "transparent")
         self.g.configure(text_color=ACC if on else MUT)
-        self.l.configure(text_color=TXT if on else MUT)
 
 
 class App(ctk.CTk):
@@ -325,13 +332,20 @@ class App(ctk.CTk):
         self.dirty, self.pack_hits, self.recent_done, self._server = True, None, False, None
         self.grid_columnconfigure(0, minsize=RAIL)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(2, minsize=RIGHT)
+        self.grid_rowconfigure(0, minsize=TOP)
+        self.grid_rowconfigure(1, weight=1)
+        self._topbar()
         self._rail()
         self.content = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
-        self.content.grid(row=0, column=1, sticky="nsew")
-        self.pages = {"home": self._home(), "library": self._library(), "servers": self._servers(), "store": self._store(),
+        self.content.grid(row=1, column=1, sticky="nsew")
+        self._right_panel()
+        self.pages = {"home": self._home(), "mods": self._mods_page(), "servers": self._servers(), "store": self._store(),
                       "downloads": self._downloads(), "client": self._client(), "settings": self._settings(), "player": self._player()}
-        self._chip()
+        self.toast = ctk.CTkLabel(self, text="", height=34, corner_radius=17, fg_color=PILL, text_color=TXT, font=self.f_s)
+        self.tip = ctk.CTkLabel(self, text="", height=28, corner_radius=10, fg_color=CARD2, text_color=TXT, font=self.f_s)
+        self.refresh_user()
+        self.refresh_side_summary()
         self.show("home")
         threading.Thread(target=self._fetch_versions, daemon=True).start()
 
@@ -356,9 +370,11 @@ class App(ctk.CTk):
 
     def _say(self, t):
         self.status.configure(text=t)
+        self.top_status.configure(text=f"●  {t[:38]}")
+        self.side_status.configure(text=t[:34])
         if self.cur != "home":
             self.toast.configure(text=f"   {t}   ")
-            self.toast.place(relx=0.5, rely=1, y=-22, anchor="s")
+            self.toast.place(relx=0.45, rely=1, y=-22, anchor="s")
             self.toast.lift()
             if getattr(self, "_tid", None):
                 self.after_cancel(self._tid)
