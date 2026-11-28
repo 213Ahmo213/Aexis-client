@@ -1,0 +1,6 @@
+game/
+launcher.json
+dist/
+build/
+*.spec
+__pycache__/
