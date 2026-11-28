@@ -17,6 +17,14 @@ import customtkinter as ctk
 import minecraft_launcher_lib as mll
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageOps, ImageTk
 
+if os.name == "nt":  # Windows: hiçbir alt süreç cmd/konsol penceresi açmasın
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_popen(self, *a, **k):
+        k["creationflags"] = k.get("creationflags", 0) | 0x08000000  # CREATE_NO_WINDOW
+        _popen_init(self, *a, **k)
+    subprocess.Popen.__init__ = _quiet_popen
+
 APP = "Aexis Client"
 BASE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 # Tüm veriler %APPDATA%\AexisClient içinde tutulur (masaüstü/exe yanı temiz kalır)
@@ -49,11 +57,11 @@ START_WAIT = 15  # oyun bu süreden önce kapanırsa "açılamadı" sayılır
 BUILTIN_BG = [("Gün batımı", "assets/bg1.jpg"), ("Gece", "assets/bg2.jpg"), ("Nether", "assets/bg_nether.jpg"),
               ("End", "assets/bg_end.jpg"), ("Mağara", "assets/bg_cave.jpg")]
 
-BG, SIDE, CARD, CARD2 = "#090d16", "#0d1322", "#131b2e", "#1b2640"
+BG, SIDE, CARD, CARD2 = "#0a0e1a", "#0d1322", "#131a2d", "#1b2542"
 ACC, ACC_H, TXT, MUT, RED = "#2bb6ff", "#6fcfff", "#e8eefc", "#8794b5", "#e5484d"
-W, H, RAIL, RIGHT, TOP = 1200, 720, 64, 248, 46
-CW, CH = W - RAIL - RIGHT, H - TOP
-PILL, EDGE = "#0c1120", "#1f2a44"
+W, H, RAIL, TOP = 1200, 720, 88, 64
+CW, CH = W - RAIL, H
+PILL, EDGE = "#0c1120", "#222b44"
 
 API = "https://api.modrinth.com/v2"
 UA = {"User-Agent": "AexisClient/1.0"}
@@ -65,7 +73,7 @@ PACK = ["fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "imm
 JVM_OPT = ["-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=200", "-XX:+DisableExplicitGC",
            "-XX:G1NewSizePercent=30", "-XX:G1ReservePercent=20"]
 DEFAULTS = {"version": "1.21.1", "username": "Player", "fabric": True, "ram": 4, "jvm_opt": True,
-            "hide": True, "bg": "auto"}
+            "bg": "auto"}
 
 
 def res(p):
@@ -241,49 +249,44 @@ class ModRow(ctk.CTkFrame):
         threading.Thread(target=run, daemon=True).start()
 
 
-NAV = [("home", "⌂", "Ana Sayfa"), ("store", "▦", "Modlar"), ("mods", "▤", "Modlarım"), ("servers", "☰", "Sunucular"),
-       ("downloads", "↓", "İndirmeler"), ("client", "⚡", "Client")]
-NAV_BOTTOM = [("settings", "⚙", "Ayarlar")]
-PAGE_NAMES = {k: t for k, _, t in NAV + NAV_BOTTOM}
-PAGE_NAMES["player"] = "Hesaplar"
+NAV = [("home", "⌂", "Ana Sayfa"), ("store", "▦", "Modlar"), ("library", "▤", "Profiller"), ("servers", "☰", "Sunucular"),
+       ("downloads", "↓", "İndirmeler"), ("client", "⚡", "Client"), ("settings", "⚙", "Ayarlar")]
 
 
 class ModCard(ModRow):
     """Modlar sayfasındaki ızgara kartı (kur/kaldır mantığı ModRow'dan gelir)."""
     def __init__(self, app, parent, hit):
-        ctk.CTkFrame.__init__(self, parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=EDGE)
+        ctk.CTkFrame.__init__(self, parent, fg_color=CARD, corner_radius=22)
         self.app, self.pid, self.title = app, hit.get("project_id") or hit.get("id"), hit["title"]
         top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x", padx=12, pady=(12, 4))
-        self.icon = ctk.CTkLabel(top, text="", image=app.ph, width=46, height=46)
+        top.pack(fill="x", padx=14, pady=(14, 4))
+        self.icon = ctk.CTkLabel(top, text="", image=app.ph, width=52, height=52)
         self.icon.pack(side="left")
-        app.load_icon(hit.get("icon_url"), self.icon, 46)
+        app.load_icon(hit.get("icon_url"), self.icon)
         tx = ctk.CTkFrame(top, fg_color="transparent")
         tx.pack(side="left", padx=10)
         t = hit["title"]
-        ctk.CTkLabel(tx, text=t[:17] + ("…" if len(t) > 17 else ""), font=app.f_b, text_color=TXT, anchor="w").pack(anchor="w")
-        ctk.CTkLabel(tx, text=f"{(hit.get('author') or '')[:14]}  ↓{fmt(hit.get('downloads', 0))}", font=app.f_s, text_color=MUT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(tx, text=t[:22] + ("…" if len(t) > 22 else ""), font=app.f_b, text_color=TXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(tx, text=f"{(hit.get('author') or '')[:16]}  ↓{fmt(hit.get('downloads', 0))}", font=app.f_s, text_color=MUT, anchor="w").pack(anchor="w")
         d = hit.get("description", "")
-        ctk.CTkLabel(self, text=d[:68] + ("…" if len(d) > 68 else ""), font=app.f_s, text_color=MUT, wraplength=220, justify="left",
-                     anchor="w", height=34).pack(fill="x", padx=12, pady=(2, 4))
-        self.btn = ctk.CTkButton(self, height=34, corner_radius=14, font=app.f_b, command=self.click)
-        self.btn.pack(fill="x", padx=12, pady=(4, 12))
+        ctk.CTkLabel(self, text=d[:84] + ("…" if len(d) > 84 else ""), font=app.f_s, text_color=MUT, wraplength=290, justify="left",
+                     anchor="w", height=34).pack(fill="x", padx=16, pady=(2, 4))
+        self.btn = ctk.CTkButton(self, height=38, corner_radius=19, font=app.f_b, command=self.click)
+        self.btn.pack(fill="x", padx=14, pady=(4, 14))
         self.refresh()
 
 
 class RailItem(ctk.CTkFrame):
-    """Sol menüdeki kompakt ikon düğmesi ve aktif şerit göstergesi."""
-    def __init__(self, parent, glyph, label, cmd, on_hover=None):
-        super().__init__(parent, width=48, height=44, corner_radius=14, fg_color="transparent")
+    """Sol menüdeki ikon + yazı (Lunar Client tarzı)."""
+    def __init__(self, parent, glyph, label, cmd):
+        super().__init__(parent, width=68, height=62, corner_radius=18, fg_color="transparent")
         self.pack_propagate(False)
         self.on = False
-        self.label_text = label
-        self.on_hover = on_hover
-        self.bar = ctk.CTkFrame(self, width=3, height=20, corner_radius=2, fg_color="transparent")
-        self.bar.place(x=2, rely=0.5, anchor="w")
-        self.g = ctk.CTkLabel(self, text=glyph, font=ctk.CTkFont("Segoe UI Symbol", 19), text_color=MUT, cursor="hand2")
-        self.g.place(relx=0.5, rely=0.5, anchor="center")
-        for w in (self, self.g, self.bar):
+        self.g = ctk.CTkLabel(self, text=glyph, font=ctk.CTkFont("Segoe UI Symbol", 20), text_color=MUT, cursor="hand2")
+        self.g.pack(pady=(8, 0))
+        self.l = ctk.CTkLabel(self, text=label, font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=MUT, cursor="hand2")
+        self.l.pack()
+        for w in (self, self.g, self.l):
             w.bind("<Button-1>", lambda e: cmd())
             w.bind("<Enter>", lambda e: self._hover(True))
             w.bind("<Leave>", lambda e: self._hover(False))
@@ -291,14 +294,12 @@ class RailItem(ctk.CTkFrame):
     def _hover(self, h):
         if not self.on:
             self.configure(fg_color=CARD if h else "transparent")
-        if self.on_hover:
-            self.on_hover(self.label_text if h else None, self)
 
     def set(self, on):
         self.on = on
         self.configure(fg_color=CARD2 if on else "transparent")
-        self.bar.configure(fg_color=ACC if on else "transparent")
         self.g.configure(text_color=ACC if on else MUT)
+        self.l.configure(text_color=TXT if on else MUT)
 
 
 class App(ctk.CTk):
@@ -330,22 +331,16 @@ class App(ctk.CTk):
         self.sid = self.offset = 0
         self._fc, self.slide_i, self._sid_after, self._thumbs = {}, 0, None, {}
         self.dirty, self.pack_hits, self.recent_done, self._server = True, None, False, None
+        self.proc, self._stopped = None, False
         self.grid_columnconfigure(0, minsize=RAIL)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_columnconfigure(2, minsize=RIGHT)
-        self.grid_rowconfigure(0, minsize=TOP)
-        self.grid_rowconfigure(1, weight=1)
-        self._topbar()
+        self.grid_rowconfigure(0, weight=1)
         self._rail()
         self.content = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
-        self.content.grid(row=1, column=1, sticky="nsew")
-        self._right_panel()
-        self.pages = {"home": self._home(), "mods": self._mods_page(), "servers": self._servers(), "store": self._store(),
+        self.content.grid(row=0, column=1, sticky="nsew")
+        self.pages = {"home": self._home(), "library": self._library(), "servers": self._servers(), "store": self._store(),
                       "downloads": self._downloads(), "client": self._client(), "settings": self._settings(), "player": self._player()}
-        self.toast = ctk.CTkLabel(self, text="", height=34, corner_radius=17, fg_color=PILL, text_color=TXT, font=self.f_s)
-        self.tip = ctk.CTkLabel(self, text="", height=28, corner_radius=10, fg_color=CARD2, text_color=TXT, font=self.f_s)
-        self.refresh_user()
-        self.refresh_side_summary()
+        self._chip()
         self.show("home")
         threading.Thread(target=self._fetch_versions, daemon=True).start()
 
@@ -370,11 +365,9 @@ class App(ctk.CTk):
 
     def _say(self, t):
         self.status.configure(text=t)
-        self.top_status.configure(text=f"●  {t[:38]}")
-        self.side_status.configure(text=t[:34])
         if self.cur != "home":
             self.toast.configure(text=f"   {t}   ")
-            self.toast.place(relx=0.45, rely=1, y=-22, anchor="s")
+            self.toast.place(relx=0.5, rely=1, y=-22, anchor="s")
             self.toast.lift()
             if getattr(self, "_tid", None):
                 self.after_cancel(self._tid)
@@ -545,12 +538,19 @@ class App(ctk.CTk):
         self.bar.set(0)
         self.bar.pack(anchor="w", padx=24, pady=(8, 14))
         r2 = ctk.CTkFrame(p, fg_color="transparent")
-        r2.pack(padx=18, pady=(0, 18))
+        r2.pack(padx=18, pady=(0, 10))
         self.ver_btn = ctk.CTkButton(r2, width=124, height=58, corner_radius=29, fg_color=CARD2, hover_color="#26335c", font=self.f_b, command=self.pick_version)
         self.ver_btn.pack(side="left")
         self.play = ctk.CTkButton(r2, text="▶   OYNA", width=252, height=58, corner_radius=29, fg_color=ACC, hover_color=ACC_H,
                                   text_color="#04101c", font=ctk.CTkFont("Segoe UI", 19, "bold"), command=self.start)
         self.play.pack(side="left", padx=(10, 0))
+        r3 = ctk.CTkFrame(p, fg_color="transparent")
+        r3.pack(padx=18, pady=(0, 18))
+        self.stop_btn = ctk.CTkButton(r3, text="■  Durdur", width=190, height=42, corner_radius=21, fg_color=CARD2, hover_color=RED,
+                                      font=self.f_b, state="disabled", command=self.stop_game)
+        self.stop_btn.pack(side="left")
+        ctk.CTkButton(r3, text="▤  Logları görüntüle", width=206, height=42, corner_radius=21, fg_color=CARD2, hover_color="#26335c",
+                      font=self.f_b, command=self.open_game_logs).pack(side="left", padx=(10, 0))
         self.panel = p
         self._tiles = [("Mod Kütüphanesi", "Modrinth'ten tek tıkla kur", "assets/bg_cave.jpg", "store"),
                        ("Sunucular", "Tek tıkla katıl", "assets/bg_nether.jpg", "servers"),
@@ -641,11 +641,11 @@ class App(ctk.CTk):
         self._bg = ImageTk.PhotoImage(self._bgrgb)
         self._bg_item = cv.create_image(0, 0, image=self._bg, anchor="nw")
         big = ctk.CTkFont("Segoe UI", 70, "bold")
-        cv.create_text(67, CH - 337, text="AEXIS", font=big, fill="#0a2a48", anchor="w")
-        cv.create_text(64, CH - 340, text="AEXIS", font=big, fill="#ffffff", anchor="w")
+        cv.create_text(67, CH - 357, text="AEXIS", font=big, fill="#0a2a48", anchor="w")
+        cv.create_text(64, CH - 360, text="AEXIS", font=big, fill="#ffffff", anchor="w")
         mode = "Fabric" if self.cfg["fabric"] else "Vanilla"
-        cv.create_text(66, CH - 286, text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", 16), fill="#e3f1ff", anchor="w")
-        cv.create_text(66, CH - 258, text=f"{self.cfg['version']} · {mode} · {self.cfg['ram']} GB RAM", font=ctk.CTkFont("Segoe UI", 13, "bold"), fill="#6fcfff", anchor="w")
+        cv.create_text(66, CH - 306, text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", 16), fill="#e3f1ff", anchor="w")
+        cv.create_text(66, CH - 278, text=f"{self.cfg['version']} · {mode} · {self.cfg['ram']} GB RAM", font=ctk.CTkFont("Segoe UI", 13, "bold"), fill="#6fcfff", anchor="w")
         cv.create_window(40, CH - 40, anchor="sw", window=self.panel)
         x0 = CW - 40 - 3 * 176 - 2 * 14
         for i, (t, sub, pth, pg) in enumerate(self._tiles):
@@ -676,81 +676,59 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-    # ---------- kütüphane (profiller + kurulu modlar) ----------
+    # ---------- profiller (kurulu sürümler) ----------
     def _library(self):
         f = ctk.CTkScrollableFrame(self.content, fg_color=BG, corner_radius=0)
-        h = self._head(f, "Kütüphane", "Profillerin ve seçili profildeki kurulu modlar")
-        self._btn(h, "Mods klasörü", lambda: self.open_dir(os.path.join(inst_dir(self.cfg), "mods")), 130).pack(side="right")
+        self._head(f, "Profiller", "Kurulu sürümlerin burada listelenir • Seç'e basınca oyun o sürümle açılır")
         self.lib_box = ctk.CTkFrame(f, fg_color="transparent")
         self.lib_box.pack(fill="x", padx=16)
         return f
+
+    def installed_versions(self):
+        """MC_DIR/versions içindeki kurulu sürümler: [(sürüm, fabric_kurulu_mu)], yeniden eskiye."""
+        vd, vers = os.path.join(MC_DIR, "versions"), {}
+        try:
+            for n in os.listdir(vd):
+                if not os.path.isfile(os.path.join(vd, n, n + ".json")):
+                    continue
+                if re.fullmatch(r"\d+\.\d+(\.\d+)?", n):
+                    vers.setdefault(n, False)
+                elif n.startswith("fabric-loader-") and re.fullmatch(r"\d+\.\d+(\.\d+)?", n.rsplit("-", 1)[1]):
+                    vers[n.rsplit("-", 1)[1]] = True
+        except OSError:
+            pass
+        return sorted(vers.items(), key=lambda kv: [int(x) for x in kv[0].split(".")], reverse=True)
 
     def refresh_library(self):
         box = self.lib_box
         for w in box.winfo_children():
             w.destroy()
-        cur = os.path.basename(inst_dir(self.cfg))
-        ctk.CTkLabel(box, text="Profiller", font=self.f_b, text_color=TXT).pack(anchor="w", pady=(6, 4))
-        for n in sorted(os.listdir(INST_DIR)):
-            md = os.path.join(INST_DIR, n, "mods")
-            cnt = len([x for x in os.listdir(md) if x.endswith((".jar", ".disabled"))]) if os.path.isdir(md) else 0
+        items = self.installed_versions()
+        if not items:
+            ctk.CTkLabel(box, text="Henüz kurulu sürüm yok. Oyna'ya basınca seçili sürüm indirilir ve burada görünür.",
+                         font=self.f_s, text_color=MUT).pack(anchor="w", pady=10)
+        for v, fab in items:
+            md = os.path.join(INST_DIR, f"{v}-fabric", "mods")
+            cnt = len([x for x in os.listdir(md) if x.endswith((".jar", ".disabled"))]) if fab and os.path.isdir(md) else 0
+            on = v == self.cfg["version"]
             c = self._card(box)
-            ctk.CTkLabel(c, text=n, font=self.f_b, text_color=ACC if n == cur else TXT).pack(side="left", padx=(18, 8), pady=14)
-            ctk.CTkLabel(c, text=f"{cnt} mod", font=self.f_s, text_color=MUT).pack(side="left")
-            if n == cur:
-                ctk.CTkLabel(c, text="AKTİF", font=self.f_s, text_color="#04101c", fg_color=ACC, corner_radius=12, width=64, height=26).pack(side="right", padx=14)
+            ctk.CTkLabel(c, text=v, font=ctk.CTkFont("Segoe UI", 18, "bold"), text_color=ACC if on else TXT).pack(side="left", padx=(20, 12), pady=16)
+            ctk.CTkLabel(c, text="FABRIC" if fab else "VANILLA", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=ACC if fab else MUT,
+                         fg_color=CARD2, corner_radius=12, width=76, height=24).pack(side="left")
+            if fab:
+                ctk.CTkLabel(c, text=f"{cnt} mod", font=self.f_s, text_color=MUT).pack(side="left", padx=12)
+            if on:
+                ctk.CTkLabel(c, text="AKTİF", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#04101c", fg_color=ACC, corner_radius=18, width=84, height=36).pack(side="right", padx=14)
             else:
-                self._btn(c, "Seç", lambda n=n: self.set_profile(n), 80, "acc").pack(side="right", padx=14)
-        ctk.CTkLabel(box, text=f"Kurulu modlar — {cur}", font=self.f_b, text_color=TXT).pack(anchor="w", pady=(16, 4))
-        d = os.path.join(inst_dir(self.cfg), "mods")
-        files = sorted(x for x in os.listdir(d) if x.endswith((".jar", ".disabled")))
-        if not files:
-            ctk.CTkLabel(box, text="Bu profilde mod yok. Mod Kütüphanesi'nden kurabilirsin.", font=self.f_s, text_color=MUT).pack(anchor="w", pady=6)
-        for fn in files:
-            on = not fn.endswith(".disabled")
-            c = self._card(box)
-            ctk.CTkLabel(c, text=fn.replace(".disabled", ""), font=self.f_s, text_color=TXT if on else MUT).pack(side="left", padx=(18, 8), pady=14)
-            ctk.CTkLabel(c, text=f"{os.path.getsize(os.path.join(d, fn)) / 1048576:.1f} MB", font=self.f_s, text_color=MUT).pack(side="left")
-            self._btn(c, "Sil", lambda fn=fn: self.del_mod_file(fn), 70, "red").pack(side="right", padx=(6, 14))
-            sw = ctk.CTkSwitch(c, text="", width=44, progress_color=ACC, command=lambda fn=fn: self.toggle_mod_file(fn))
-            sw.pack(side="right")
-            sw.select() if on else sw.deselect()
+                self._btn(c, "Seç", lambda v=v, fab=fab: self.set_profile(v, fab), 84, "acc").pack(side="right", padx=14)
 
-    def set_profile(self, n):
-        v, kind = n.rsplit("-", 1)
-        self.cfg["version"], self.cfg["fabric"] = v, kind == "fabric"
+    def set_profile(self, v, fab):
+        self.cfg["version"], self.cfg["fabric"] = v, fab
         save_cfg(self.cfg)
         self.dirty, self.pack_hits = True, None
         self._draw_home()
         self.refresh_library()
-
-    def _rename_idx(self, old, new):
-        idx = load_idx(self.cfg)
-        for k, v in list(idx.items()):
-            if v == old:
-                if new:
-                    idx[k] = new
-                else:
-                    del idx[k]
-        save_idx(self.cfg, idx)
-
-    def toggle_mod_file(self, fn):
-        d = os.path.join(inst_dir(self.cfg), "mods")
-        new = fn[:-9] if fn.endswith(".disabled") else fn + ".disabled"
-        try:
-            os.rename(os.path.join(d, fn), os.path.join(d, new))
-            self._rename_idx(fn, new)
-        except OSError:
-            pass
-        self.refresh_library()
-
-    def del_mod_file(self, fn):
-        try:
-            os.remove(os.path.join(inst_dir(self.cfg), "mods", fn))
-            self._rename_idx(fn, None)
-        except OSError:
-            pass
-        self.refresh_library()
+        self.say(f"{v} seçildi" + (" (Fabric)" if fab else ""))
 
     # ---------- sunucular ----------
     def _servers(self):
@@ -921,7 +899,7 @@ class App(ctk.CTk):
         sl = ctk.CTkSlider(card, from_=2, to=16, number_of_steps=14, progress_color=ACC, button_color=ACC_H, command=self._ram)
         sl.set(self.cfg["ram"])
         sl.pack(fill="x", padx=18, pady=(0, 10))
-        for key, t in [("fabric", "Fabric ile başlat (modlar için gerekli)"), ("jvm_opt", "JVM optimizasyon bayrakları (G1GC)"), ("hide", "Oyun açılınca launcher'ı gizle")]:
+        for key, t in [("fabric", "Fabric ile başlat (modlar için gerekli)"), ("jvm_opt", "JVM optimizasyon bayrakları (G1GC)")]:
             sw = ctk.CTkSwitch(card, text=t, font=self.f_s, progress_color=ACC, command=lambda k=key: self._flag(k))
             sw.pack(anchor="w", padx=18, pady=7)
             sw.select() if self.cfg[key] else sw.deselect()
@@ -1189,18 +1167,39 @@ class App(ctk.CTk):
 
     def open_dir(self, d):
         os.makedirs(d, exist_ok=True)
-        if os.name == "nt":
-            os.startfile(d)
-        else:
-            subprocess.Popen(["xdg-open", d])
+        try:
+            if os.name == "nt":
+                os.startfile(d)
+            else:
+                subprocess.Popen(["xdg-open", d])
+        except OSError:
+            self.say("Klasör açılamadı")
+
+    def open_game_logs(self):
+        self.open_dir(os.path.join(inst_dir(self.cfg), "logs"))  # oyunun log klasörü (latest.log burada)
 
     # ---------- oyunu başlat ----------
     def start(self, server=None):
         if self.busy:
             return
-        self.busy, self._server = True, server
+        self.busy, self._server, self._stopped = True, server, False
         self.play.configure(state="disabled", text="…")
         threading.Thread(target=self.run_game, daemon=True).start()
+
+    def stop_game(self):
+        p = self.proc
+        if not p or p.poll() is not None:
+            return
+        self._stopped = True
+        self.say("Oyun durduruluyor…")
+
+        def run():
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        threading.Thread(target=run, daemon=True).start()
 
     def run_game(self):
         c, server = dict(self.cfg), self._server
@@ -1208,29 +1207,35 @@ class App(ctk.CTk):
         st = {"max": 1}
         cb = {"setStatus": self.say, "setMax": lambda m: st.update(max=m),
               "setProgress": lambda v: self.ui(lambda: self.bar.set(v / max(st["max"], 1)))}
+        lf = None
         try:
             self.say(f"{mc} indiriliyor…")
             mll.install.install_minecraft_version(mc, MC_DIR, callback=cb)
-            vid = mc
+            vid, java = mc, None
+            try:  # Mojang'ın kendi Java'sı: bilgisayarda Java kurulu olması gerekmez
+                info = mll.runtime.get_version_runtime_information(mc, MC_DIR)
+                if info:
+                    self.say("Java hazırlanıyor…")
+                    mll.runtime.install_jvm_runtime(info["name"], MC_DIR, callback=cb)
+                    java = mll.runtime.get_executable_path(info["name"], MC_DIR)
+            except Exception as e:
+                self.say(f"Java indirilemedi, sistem Java'sı denenecek ({e})")
             if c["fabric"]:
                 self.say("Fabric kuruluyor…")
                 loader = mll.fabric.get_latest_loader_version()
-                mll.fabric.install_fabric(mc, MC_DIR, loader_version=loader, callback=cb)
+                mll.fabric.install_fabric(mc, MC_DIR, loader_version=loader, callback=cb, java=java)
                 vid = f"fabric-loader-{loader}-{mc}"
-            java = None
-            try:
-                info = mll.runtime.get_version_runtime_information(mc, MC_DIR)
-                if info:
-                    mll.runtime.install_jvm_runtime(info["name"], MC_DIR, callback=cb)
-                    java = mll.runtime.get_executable_path(info["name"], MC_DIR)
-            except Exception:
-                pass
+            game_java = java
+            if java and os.name == "nt" and java.lower().endswith("java.exe"):  # oyun için konsolsuz javaw
+                jw = java[:-8] + "javaw.exe"
+                if os.path.isfile(jw):
+                    game_java = jw
             ram = int(c["ram"])
             opts = {"username": name, "uuid": str(uuid.uuid3(uuid.NAMESPACE_DNS, "OfflinePlayer:" + name)), "token": "0",
                     "gameDirectory": inst_dir(c), "launcherName": "AexisClient",
                     "jvmArguments": [f"-Xmx{ram}G", f"-Xms{min(2, ram)}G"] + (JVM_OPT if c["jvm_opt"] else [])}
-            if java:
-                opts["executablePath"] = java
+            if game_java:
+                opts["executablePath"] = game_java
             if server:  # sunucuya doğrudan bağlan
                 host, _, port = server.partition(":")
                 opts.update({"quickPlayMultiplayer": server, "server": host})
@@ -1242,35 +1247,39 @@ class App(ctk.CTk):
             lf = open(LOG_FILE, "w", encoding="utf-8", errors="replace")
             lf.write("KOMUT: " + " ".join(cmd) + "\n\n")
             lf.flush()
-            kw = {}
-            if os.name == "nt":
-                si = subprocess.STARTUPINFO()
-                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                si.wShowWindow = 0
-                kw = {"creationflags": 0x08000000, "startupinfo": si}
+            kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
             p = subprocess.Popen(cmd, cwd=inst_dir(c), stdout=lf, stderr=subprocess.STDOUT, **kw)
+            self.proc = p
+            self.ui(lambda: self.stop_btn.configure(state="normal"))
             try:
                 code = p.wait(timeout=START_WAIT)
             except subprocess.TimeoutExpired:
                 code = None
-            if code is not None:  # kısa sürede kapandı = açılamadı
+            if code is not None:  # kısa sürede kapandı
                 lf.close()
+                if self._stopped:
+                    self.say("Oyun durduruldu")
+                    return
                 tail = self._tail(LOG_FILE)
                 self.say(f"Minecraft açılamadı (kod {code})")
                 self.ui(lambda: self.show_crash(code, tail))
                 return
-            self.ui(lambda: self.bar.set(1))
-            self.say("Minecraft açıldı")
-            if c["hide"]:
-                self.ui(self.withdraw)
-                p.wait()
-                self.ui(self.deiconify)
-                self.say("Hazır")
+            self.ui(lambda: (self.bar.set(1), self.play.configure(state="disabled", text="●  Çalışıyor")))
+            self.say("Minecraft çalışıyor")  # launcher açık kalır, oyun bitene kadar izler
+            code = p.wait()
+            if self._stopped:
+                self.say("Oyun durduruldu")
+            elif code != 0:
+                self.say(f"Oyun kapandı (kod {code}) — Logları görüntüle")
+            else:
+                self.say("Oyun kapandı")
         except Exception as e:
-            self.say(f"Hata: {e}")
+            self.say("Java bulunamadı (indirme başarısız olmuş olabilir), internetini kontrol edip tekrar dene" if isinstance(e, FileNotFoundError) else f"Hata: {e}")
         finally:
-            self.busy = False
-            self.ui(lambda: self.play.configure(state="normal", text="▶   OYNA"))
+            if lf and not lf.closed:
+                lf.close()
+            self.proc, self.busy = None, False
+            self.ui(lambda: (self.play.configure(state="normal", text="▶   OYNA"), self.stop_btn.configure(state="disabled")))
 
 
 if __name__ == "__main__":
