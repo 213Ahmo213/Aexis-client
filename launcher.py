@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -74,8 +75,9 @@ SORTS = {"En çok indirilen": "downloads", "Takip edilen": "follows", "En yeni":
 PACK = ["fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "iris", "modmenu"]
 JVM_OPT = ["-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=200", "-XX:+DisableExplicitGC",
            "-XX:G1NewSizePercent=30", "-XX:G1ReservePercent=20"]
-DEFAULTS = {"version": "1.21.1", "username": "Player", "fabric": True, "ram": 4, "jvm_opt": True,
-            "bg": "auto", "ms_client_id": ""}
+DEFAULTS = {"version": "1.21.1", "username": "Player", "fabric": True, "ram_mb": 4096, "jvm_opt": True, "extra_jvm": "",
+            "bg": "auto", "ms_client_id": "", "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
+            "minimize": False, "autostart": False}
 
 
 def res(p):
@@ -86,7 +88,10 @@ def load_cfg():
     c = dict(DEFAULTS)
     try:
         with open(CFG, encoding="utf-8") as f:
-            c.update(json.load(f))
+            saved = json.load(f)
+        c.update(saved)
+        if "ram_mb" not in saved and "ram" in saved:  # eski GB ayarını MB'a çevir
+            c["ram_mb"] = int(saved["ram"]) * 1024
     except Exception:
         pass
     return c
@@ -135,6 +140,121 @@ def cover(img, w, h):
 
 
 # ---------- örnek (instance) ve mod yönetimi: her sürümün kendi mods klasörü var ----------
+# ---------- saf mantık (tests/test_logic.py ile test edilir) ----------
+MAX_OFFLINE = 3  # Microsoft hesabına ek olarak en fazla 3 çevrimdışı hesap
+STATS = os.path.join(DATA, "playtime.json")
+
+
+def parse_ram(text, total_mb=None):
+    """'4256', '4256 MB', '6gb' -> MB. Sistem RAM'inin %90'ını geçemez."""
+    m = re.fullmatch(r"\s*(\d+)\s*(mb|m|gb|g)?\s*", str(text).lower())
+    if not m:
+        raise ValueError("RAM'i sayı olarak yaz (örn. 4256)")
+    mb = int(m.group(1)) * (1024 if (m.group(2) or "mb").startswith("g") else 1)
+    cap = min(65536, int(total_mb * 0.9)) if total_mb else 65536
+    if mb < 512:
+        raise ValueError("En az 512 MB")
+    if mb > cap:
+        raise ValueError(f"En fazla {cap} MB")
+    return mb
+
+
+def res_for(mode, sw, sh, custom=(1280, 720)):
+    ev = lambda v: v - v % 2
+    if mode == "full":
+        return ev(sw), ev(sh)
+    if mode == "custom":
+        return ev(min(custom[0], sw)), ev(min(custom[1], sh))
+    return max(ev(int(sw * 0.8)), 854), max(ev(int(sh * 0.8)), 480)  # otomatik: ekranın %80'i
+
+
+def fmt_dur(sec):
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec} sn"
+    m = sec // 60
+    if m < 60:
+        return f"{m} dk"
+    return f"{m // 60} sa {m % 60} dk" if m % 60 else f"{m // 60} sa"
+
+
+def add_session(sessions, profile, version, start, sec, min_sec=5):
+    if sec < min_sec:  # 5 sn'den kısa oturumlar sayılmaz
+        return False
+    sessions.insert(0, {"profile": profile, "version": version, "start": start, "sec": int(sec)})
+    del sessions[100:]
+    return True
+
+
+def stats_summary(sessions):
+    tot = {}
+    for x in sessions:
+        k = f"{x['profile']} · {x['version']}"
+        tot[k] = tot.get(k, 0) + x["sec"]
+    return {"total": sum(x["sec"] for x in sessions), "count": len(sessions), "top": max(tot, key=tot.get) if tot else None}
+
+
+def can_add_offline(accounts):
+    return len(accounts) < MAX_OFFLINE
+
+
+def build_jvm_args(ram_mb, opt, extra=""):
+    return [f"-Xmx{ram_mb}M", f"-Xms{min(2048, ram_mb)}M"] + (JVM_OPT if opt else []) + shlex.split(extra or "")
+
+
+def total_ram_mb():
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in ("tp", "ap", "tf", "af", "tv", "av", "ae")]
+            m = MS()
+            m.l = ctypes.sizeof(m)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return int(m.tp // 1048576)
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 1048576
+    except Exception:
+        return None
+
+
+def offline_uuid(name):
+    return str(uuid.uuid3(uuid.NAMESPACE_DNS, "OfflinePlayer:" + name))
+
+
+def skin_url(name, h):
+    return f"https://minotar.net/armor/body/{urllib.parse.quote(name)}/{h}.png"
+
+
+def set_autostart(on):
+    """Windows ile başlat: sadece kurulu (exe) sürümde çalışır."""
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return False
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, "AexisClient", 0, winreg.REG_SZ, f'"{sys.executable}"')
+        else:
+            try:
+                winreg.DeleteValue(k, "AexisClient")
+            except FileNotFoundError:
+                pass
+    return True
+
+
+def load_sessions():
+    try:
+        with open(STATS, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def save_sessions(sess):
+    with open(STATS, "w", encoding="utf-8") as f:
+        json.dump(sess, f)
+
+
 PALETTE = ["#2bb6ff", "#ff8a3d", "#8b7cff", "#1fd49a", "#ff5d73", "#f5c542", "#e056fd", "#5ad1ff"]
 MS_REDIRECT = "http://localhost"
 
@@ -326,6 +446,9 @@ class App(ctk.CTk):
             except Exception:
                 pass
         ctk.set_appearance_mode("dark")
+        sc0 = load_cfg().get("scale", 100) / 100  # arayüz ölçeği (Ayarlar > Görünüm), açılışta uygulanır
+        ctk.set_widget_scaling(sc0)
+        ctk.set_window_scaling(sc0)
         super().__init__(fg_color=BG)
         self.cfg = load_cfg()
         if self.cfg.get("accounts") is None:  # eski sürümden gelen kullanıcı adını ana hesap yap
@@ -357,10 +480,12 @@ class App(ctk.CTk):
         self.sid = self.offset = 0
         self._fc, self.slide_i, self._sid_after, self._thumbs = {}, 0, None, {}
         self.dirty, self.pack_hits, self.recent_done, self._server = True, None, False, None
+        self.sessions = load_sessions()
         self.proc, self._stopped, self._shown, self._slide_id, self._ms_busy, self._del_armed = None, False, None, 0, False, False
-        self.grid_columnconfigure(0, minsize=SW)
+        sf = self._get_window_scaling()
+        self.grid_columnconfigure(0, minsize=int(SW * sf))
         self.grid_columnconfigure(1, weight=1)
-        self.grid_columnconfigure(2, minsize=RW)
+        self.grid_columnconfigure(2, minsize=int(RW * sf))
         self.grid_rowconfigure(0, weight=1)
         self._sidebar()
         self.content = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
@@ -752,6 +877,8 @@ class App(ctk.CTk):
         f = ctk.CTkFrame(self.content, fg_color=BG, corner_radius=0)
         self.cv = Canvas(f, width=CW, height=CH, highlightthickness=0, bd=0, bg=BG)
         self.cv.pack(fill="both", expand=True)
+        self.cw, self.ch, self._rs = CW, CH, None  # canvas'ın gerçek boyutu (DPI / ölçek farkına uyar)
+        self.cv.bind("<Configure>", self._cv_resize)
         p = ctk.CTkFrame(self.cv, corner_radius=32, fg_color=PILL, border_width=1, border_color=EDGE)
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(anchor="w", padx=24, pady=(18, 0))
@@ -781,21 +908,23 @@ class App(ctk.CTk):
 
     def _frame(self, path):
         """Arka planı pencereye göre kırpar, okunaklı olsun diye sol ve alt tarafı karartır."""
-        if path in self._fc:
-            return self._fc[path]
+        key = (path, self.cw, self.ch)
+        if key in self._fc:
+            return self._fc[key]
         try:
             img = Image.open(bg_file(path)).convert("RGBA")
         except Exception:
             img = Image.open(res("assets/bg1.jpg")).convert("RGBA")
-        img = cover(img, CW, CH)
-        v = Image.linear_gradient("L").resize((CW, CH)).point(lambda p: int(p * 0.62))
-        h = ImageOps.invert(Image.linear_gradient("L").rotate(90, expand=True).resize((CW, CH))).point(lambda p: int(p * 0.5))
-        ov = Image.new("RGBA", (CW, CH), (6, 10, 22, 0))
+        cw, ch = self.cw, self.ch
+        img = cover(img, cw, ch)
+        v = Image.linear_gradient("L").resize((cw, ch)).point(lambda p: int(p * 0.62))
+        h = ImageOps.invert(Image.linear_gradient("L").rotate(90, expand=True).resize((cw, ch))).point(lambda p: int(p * 0.5))
+        ov = Image.new("RGBA", (cw, ch), (6, 10, 22, 0))
         ov.putalpha(ImageChops.lighter(v, h))
         rgb = Image.alpha_composite(img, ov).convert("RGB")
         if len(self._fc) >= 6:
             self._fc.pop(next(iter(self._fc)))
-        self._fc[path] = rgb
+        self._fc[key] = rgb
         return rgb
 
     def _bg_choice(self):
@@ -833,20 +962,27 @@ class App(ctk.CTk):
             self.after(30, self._tint)
             self._arm_slide()
 
+    def _cv_resize(self, e):
+        if abs(e.width - self.cw) > 3 or abs(e.height - self.ch) > 3:
+            self.cw, self.ch = e.width, e.height
+            if self._rs:
+                self.after_cancel(self._rs)
+            self._rs = self.after(120, self._draw_home)
+
     def _draw_home(self):
-        cv = self.cv
+        cv, f = self.cv, self.ch / CH  # f: tasarım boyutuna göre ölçek
         cv.delete("all")
         self.refresh_ver()
         self._bgrgb = self._frame(self._bg_choice())
         self._bg = ImageTk.PhotoImage(self._bgrgb)
         self._bg_item = cv.create_image(0, 0, image=self._bg, anchor="nw")
-        big = ctk.CTkFont("Segoe UI", 70, "bold")
-        cv.create_text(67, CH - 357, text="AEXIS", font=big, fill="#0a2a48", anchor="w")
-        cv.create_text(64, CH - 360, text="AEXIS", font=big, fill="#ffffff", anchor="w")
+        big = ctk.CTkFont("Segoe UI", int(70 * f), "bold")
+        cv.create_text(int(67 * f), self.ch - int(357 * f), text="AEXIS", font=big, fill="#0a2a48", anchor="w")
+        cv.create_text(int(64 * f), self.ch - int(360 * f), text="AEXIS", font=big, fill="#ffffff", anchor="w")
         mode = "Fabric" if self.cfg["fabric"] else "Vanilla"
-        cv.create_text(66, CH - 306, text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", 16), fill="#e3f1ff", anchor="w")
-        cv.create_text(66, CH - 278, text=f"{self.cfg['version']} · {mode} · {self.cfg['ram']} GB RAM", font=ctk.CTkFont("Segoe UI", 13, "bold"), fill="#6fcfff", anchor="w")
-        cv.create_window(40, CH - 40, anchor="sw", window=self.panel)
+        cv.create_text(int(66 * f), self.ch - int(306 * f), text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", int(16 * f)), fill="#e3f1ff", anchor="w")
+        cv.create_text(int(66 * f), self.ch - int(278 * f), text=f"{self.cfg['version']} · {mode} · {self.cfg['ram_mb']} MB RAM", font=ctk.CTkFont("Segoe UI", int(13 * f), "bold"), fill="#6fcfff", anchor="w")
+        cv.create_window(int(40 * f), self.ch - int(40 * f), anchor="sw", window=self.panel)
         self.after(120, self._tint)
         self._arm_slide()
 
@@ -864,7 +1000,7 @@ class App(ctk.CTk):
                 ww, hh, k = w.winfo_width(), w.winfo_height(), 14
                 tot = [0, 0, 0]
                 for cx, cy in ((x, y), (x + ww - k, y), (x, y + hh - k), (x + ww - k, y + hh - k)):
-                    cx, cy = max(0, min(cx, CW - k)), max(0, min(cy, CH - k))
+                    cx, cy = max(0, min(cx, self.cw - k)), max(0, min(cy, self.ch - k))
                     px = self._bgrgb.crop((cx, cy, cx + k, cy + k)).resize((1, 1), Image.BOX).getpixel((0, 0))
                     tot = [t + v for t, v in zip(tot, px)]
                 w.configure(bg_color="#%02x%02x%02x" % tuple(t // 4 for t in tot))
@@ -1123,20 +1259,11 @@ class App(ctk.CTk):
         self._head(f, "Aexis Client", "Performans ve oyun ayarları")
         card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=20)
         card.pack(fill="x", padx=20, pady=6)
-        r = ctk.CTkFrame(card, fg_color="transparent")
-        r.pack(fill="x", padx=18, pady=(16, 6))
-        ctk.CTkLabel(r, text="Ayrılan RAM", font=self.f_b, text_color=TXT).pack(side="left")
-        self.ram_l = ctk.CTkLabel(r, text=f"{self.cfg['ram']} GB", font=self.f_b, text_color=ACC)
-        self.ram_l.pack(side="right")
-        sl = ctk.CTkSlider(card, from_=2, to=16, number_of_steps=14, progress_color=ACC, button_color=ACC_H, command=self._ram)
-        sl.set(self.cfg["ram"])
-        sl.pack(fill="x", padx=18, pady=(0, 10))
-        for key, t in [("fabric", "Fabric ile başlat (modlar için gerekli)"), ("jvm_opt", "JVM optimizasyon bayrakları (G1GC)")]:
-            sw = ctk.CTkSwitch(card, text=t, font=self.f_s, progress_color=ACC, command=lambda k=key: self._flag(k))
-            sw.pack(anchor="w", padx=18, pady=7)
-            sw.select() if self.cfg[key] else sw.deselect()
-            setattr(self, "sw_" + key, sw)
-        ctk.CTkFrame(card, height=8, fg_color="transparent").pack()
+        sw = ctk.CTkSwitch(card, text="Fabric ile başlat (modlar için gerekli)", font=self.f_s, progress_color=ACC, command=lambda: self._flag("fabric"))
+        sw.pack(anchor="w", padx=18, pady=(16, 6))
+        sw.select() if self.cfg["fabric"] else sw.deselect()
+        self.sw_fabric = sw
+        ctk.CTkLabel(card, text="RAM, çözünürlük ve Java ayarları: Ayarlar sayfasında.", font=self.f_s, text_color=MUT).pack(anchor="w", padx=18, pady=(0, 14))
         hd = ctk.CTkFrame(f, fg_color="transparent")
         hd.pack(fill="x", padx=20, pady=(14, 4))
         ctk.CTkLabel(hd, text="Aexis Performans Paketi", font=self.f_b, text_color=TXT).pack(side="left")
@@ -1145,12 +1272,6 @@ class App(ctk.CTk):
         self.pack_box = ctk.CTkFrame(f, fg_color="transparent")
         self.pack_box.pack(fill="x", padx=16)
         return f
-
-    def _ram(self, v):
-        self.cfg["ram"] = int(v)
-        self.ram_l.configure(text=f"{int(v)} GB")
-        save_cfg(self.cfg)
-        self._draw_home()
 
     def _flag(self, k):
         self.cfg[k] = bool(getattr(self, "sw_" + k).get())
@@ -1204,36 +1325,185 @@ class App(ctk.CTk):
 
     # ---------- ayarlar / oyuncu ----------
     def _settings(self):
-        f = ctk.CTkScrollableFrame(self.content, fg_color=BG, corner_radius=0)
-        self._head(f, "Ayarlar", "Görünüm ve klasörler")
-        card = ctk.CTkFrame(f, fg_color=CARD, corner_radius=20)
-        card.pack(fill="x", padx=20, pady=6)
-        ctk.CTkLabel(card, text="Arka plan", font=self.f_b, text_color=TXT).pack(anchor="w", padx=18, pady=(16, 2))
-        ctk.CTkLabel(card, text="Otomatik modda tüm görseller sırayla döner. Kendi görsellerini arka plan klasörüne atarsan listeye eklenir.",
-                     font=self.f_s, text_color=MUT, wraplength=720, justify="left").pack(anchor="w", padx=18)
+        f = ctk.CTkFrame(self.content, fg_color=BG, corner_radius=0)
+        self._head(f, "Ayarlar", "Değişiklikler otomatik kaydedilir ve sonraki oyun başlatmada uygulanır")
+        bar = ctk.CTkFrame(f, fg_color="transparent")
+        bar.pack(fill="x", padx=20, pady=(0, 6))
+        body = ctk.CTkFrame(f, fg_color="transparent")
+        body.pack(fill="both", expand=True)
+        self.tabs, self.tab_btns = {}, {}
+        for name, build in [("Oyun", self._tab_game), ("Java", self._tab_java), ("Klasörler", self._tab_dirs), ("Görünüm", self._tab_look), ("Launcher", self._tab_launcher)]:
+            pg = ctk.CTkScrollableFrame(body, fg_color="transparent", corner_radius=0)
+            build(pg)
+            self.tabs[name] = pg
+            b = ctk.CTkButton(bar, text=name, width=len(name) * 9 + 34, height=34, corner_radius=17, font=self.f_b, command=lambda n=name: self._set_tab(n))
+            b.pack(side="left", padx=3)
+            self.tab_btns[name] = b
+        self._set_tab("Oyun")
+        return f
+
+    def _set_tab(self, n):
+        for p in self.tabs.values():
+            p.pack_forget()
+        self.tabs[n].pack(fill="both", expand=True, padx=14)
+        for k, b in self.tab_btns.items():
+            on = k == n
+            b.configure(fg_color=ACC if on else CARD, text_color="#04101c" if on else TXT, hover_color=ACC_H if on else CARD2)
+        if n == "Görünüm":
+            self.refresh_bg_picker()
+
+    def _srow(self, parent, title, sub="", wrap=300):
+        c = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=18)
+        c.pack(fill="x", padx=6, pady=5)
+        t = ctk.CTkFrame(c, fg_color="transparent")
+        t.pack(side="left", padx=20, pady=16)
+        ctk.CTkLabel(t, text=title, font=self.f_b, text_color=TXT, anchor="w").pack(anchor="w")
+        lab = ctk.CTkLabel(t, text=sub, font=self.f_s, text_color=MUT, anchor="w", justify="left", wraplength=wrap)
+        lab.pack(anchor="w")
+        return c, lab
+
+    def _sswitch(self, parent, title, sub, key, cb=None):
+        c, _ = self._srow(parent, title, sub)
+        sw = ctk.CTkSwitch(c, text="", width=48, progress_color=ACC, command=lambda: self._set_flag(key, sw, cb))
+        sw.pack(side="right", padx=20)
+        sw.select() if self.cfg.get(key) else sw.deselect()
+        return sw
+
+    def _set_flag(self, key, sw, cb):
+        self.cfg[key] = bool(sw.get())
+        save_cfg(self.cfg)
+        if cb:
+            cb(sw)
+
+    def _tab_game(self, pg):
+        self._tot_ram = total_ram_mb()
+        c, self.ram_sub = self._srow(pg, "Ayrılan RAM (MB)", f"Sistem RAM: {self._tot_ram} MB • 4 haneli değer yazabilirsin (örn. 4256)" if self._tot_ram else "4 haneli değer yazabilirsin (örn. 4256)")
+        self.ram_ent = ctk.CTkEntry(c, width=110, height=38, corner_radius=19, justify="center", fg_color=BG, border_color=CARD2)
+        self.ram_ent.insert(0, str(self.cfg["ram_mb"]))
+        self.ram_ent.pack(side="right", padx=20)
+        self.ram_ent.bind("<Return>", lambda e: self._save_ram())
+        self.ram_ent.bind("<FocusOut>", lambda e: self._save_ram())
+        c2, self.res_sub = self._srow(pg, "Çözünürlük", "", wrap=230)
+        w = ctk.CTkFrame(c2, fg_color="transparent")
+        w.pack(side="right", padx=20)
+        self.res_btns = {}
+        for m, t in [("auto", "Otomatik"), ("full", "Tam ekran"), ("custom", "Özel")]:
+            b = ctk.CTkButton(w, text=t, width=len(t) * 8 + 26, height=34, corner_radius=17, font=self.f_s, command=lambda m=m: self._set_res(m))
+            b.pack(side="left", padx=2)
+            self.res_btns[m] = b
+        self.res_w = ctk.CTkEntry(w, width=68, height=34, corner_radius=17, justify="center", fg_color=BG, border_color=CARD2)
+        ctk.CTkLabel(w, text="×", text_color=MUT).pack(side="left", padx=(8, 0))
+        self.res_w.pack(side="left", padx=4)
+        self.res_h = ctk.CTkEntry(w, width=68, height=34, corner_radius=17, justify="center", fg_color=BG, border_color=CARD2)
+        self.res_h.pack(side="left")
+        for e in (self.res_w, self.res_h):
+            e.bind("<Return>", lambda ev: self._save_res())
+            e.bind("<FocusOut>", lambda ev: self._save_res())
+        self._set_res(self.cfg["res_mode"], save=False)
+
+    def _save_ram(self):
+        try:
+            self.cfg["ram_mb"] = parse_ram(self.ram_ent.get(), self._tot_ram)
+            self.ram_sub.configure(text_color=MUT)
+            save_cfg(self.cfg)
+            self._draw_home()
+        except ValueError as e:
+            self.ram_sub.configure(text=str(e), text_color=RED)
+        self.ram_ent.delete(0, "end")
+        self.ram_ent.insert(0, str(self.cfg["ram_mb"]))
+
+    def _set_res(self, mode, save=True):
+        self.cfg["res_mode"] = mode
+        for m, b in self.res_btns.items():
+            b.configure(fg_color=ACC if m == mode else CARD2, text_color="#04101c" if m == mode else TXT, hover_color=ACC_H if m == mode else "#26335c")
+        for e, v in ((self.res_w, self.cfg["res_w"]), (self.res_h, self.cfg["res_h"])):
+            e.configure(state="normal")
+            e.delete(0, "end")
+            e.insert(0, str(v))
+            e.configure(state="normal" if mode == "custom" else "disabled")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = res_for(mode, sw, sh, (self.cfg["res_w"], self.cfg["res_h"]))
+        self.res_sub.configure(text={"auto": f"Ekrana göre otomatik: {w} × {h} (ekranın %80'i)", "full": f"Ekran boyutu: {w} × {h}", "custom": f"Özel: {w} × {h}"}[mode])
+        if save:
+            save_cfg(self.cfg)
+
+    def _save_res(self):
+        try:
+            self.cfg["res_w"], self.cfg["res_h"] = int(self.res_w.get()), int(self.res_h.get())
+        except ValueError:
+            pass
+        if self.cfg["res_mode"] == "custom":
+            self._set_res("custom")
+
+    def _tab_java(self, pg):
+        self._sswitch(pg, "JVM optimizasyon bayrakları", "G1GC ayarları: oyundaki takılmaları azaltır", "jvm_opt")
+        c, _ = self._srow(pg, "Ek JVM argümanları", "Örn: -XX:+UseZGC (boş bırakabilirsin)")
+        e = ctk.CTkEntry(c, width=280, height=38, corner_radius=19, fg_color=BG, border_color=CARD2)
+        e.insert(0, self.cfg.get("extra_jvm", ""))
+        e.pack(side="right", padx=20)
+        save = lambda ev=None: (self.cfg.update(extra_jvm=e.get().strip()), save_cfg(self.cfg))
+        e.bind("<Return>", save)
+        e.bind("<FocusOut>", save)
+        self._srow(pg, "Java", "Oyunun sürümüne uygun Java, Mojang'dan otomatik indirilir. Bilgisayarında Java kurulu olması gerekmez.")
+
+    def _tab_dirs(self, pg):
+        for t, sub, fn in [("Mods klasörü", "Aktif profilin modları", lambda: self.open_dir(os.path.join(inst_dir(self.cfg), "mods"))),
+                           ("Oyun klasörü", "Profiller ve oyun dosyaları", lambda: self.open_dir(MC_DIR)),
+                           ("Loglar", "Oyunun log klasörü", self.open_game_logs),
+                           ("Başlatma logu", "launch.log (Java'nın son çıktısı)", self.open_log),
+                           ("Arka plan klasörü", "Kendi görsellerini buraya at", lambda: self.open_dir(BG_DIR))]:
+            c, _ = self._srow(pg, t, sub)
+            self._btn(c, "AÇ", fn, 90).pack(side="right", padx=20)
+
+    def _tab_look(self, pg):
+        card = ctk.CTkFrame(pg, fg_color=CARD, corner_radius=18)
+        card.pack(fill="x", padx=6, pady=5)
+        ctk.CTkLabel(card, text="Arka plan", font=self.f_b, text_color=TXT).pack(anchor="w", padx=20, pady=(16, 2))
+        ctk.CTkLabel(card, text="Otomatik modda tüm görseller sırayla döner.", font=self.f_s, text_color=MUT).pack(anchor="w", padx=20)
         self.bg_grid = ctk.CTkFrame(card, fg_color="transparent")
-        self.bg_grid.pack(anchor="w", padx=14, pady=10)
+        self.bg_grid.pack(anchor="w", padx=16, pady=10)
         row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(anchor="w", padx=18, pady=(0, 16))
+        row.pack(anchor="w", padx=20, pady=(0, 16))
         self._btn(row, "Kendi görselim…", self.custom_bg, 150).pack(side="left", padx=(0, 8))
         self._btn(row, "Arka plan klasörü", lambda: self.open_dir(BG_DIR), 160).pack(side="left")
-        card2 = ctk.CTkFrame(f, fg_color=CARD, corner_radius=20)
-        card2.pack(fill="x", padx=20, pady=6)
-        ctk.CTkLabel(card2, text="Klasörler", font=self.f_b, text_color=TXT).pack(anchor="w", padx=18, pady=(16, 4))
-        row = ctk.CTkFrame(card2, fg_color="transparent")
-        row.pack(anchor="w", padx=18, pady=(0, 18))
-        self._btn(row, "Mods klasörü", lambda: self.open_dir(os.path.join(inst_dir(self.cfg), "mods")), 130).pack(side="left", padx=(0, 8))
-        self._btn(row, "Oyun klasörü", lambda: self.open_dir(MC_DIR), 130).pack(side="left", padx=(0, 8))
-        self._btn(row, "Başlatma logu", self.open_log, 140).pack(side="left")
-        card3 = ctk.CTkFrame(f, fg_color=CARD, corner_radius=20)
-        card3.pack(fill="x", padx=20, pady=6)
-        ctk.CTkLabel(card3, text="Microsoft girişi", font=self.f_b, text_color=TXT).pack(anchor="w", padx=18, pady=(16, 2))
-        ctk.CTkLabel(card3, text="Satın alınmış Minecraft hesabı için Azure Client ID gerekir.", font=self.f_s, text_color=MUT).pack(anchor="w", padx=18)
-        row = ctk.CTkFrame(card3, fg_color="transparent")
-        row.pack(anchor="w", padx=18, pady=(10, 18))
-        self._btn(row, "Client ID ayarla", self.ms_dialog, 150).pack(side="left", padx=(0, 8))
-        self._btn(row, "Hesabı bağla", self.ms_login, 130, "acc").pack(side="left")
-        return f
+        c, self.scale_sub = self._srow(pg, "Arayüz ölçeği", "Menüleri büyütür/küçültür. Yeniden başlatınca uygulanır.")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        opts = [v for v in (80, 90, 100, 110, 125, 150) if (W * v / 100 <= sw and H * v / 100 <= sh - 60) or v == self.cfg["scale"]]
+        self.scale_btns = {}
+        w = ctk.CTkFrame(c, fg_color="transparent")
+        w.pack(side="right", padx=20)
+        self._btn(w, "Yeniden başlat", self.restart, 118, "acc").pack(side="right", padx=(8, 0))
+        for v in reversed(opts):
+            b = ctk.CTkButton(w, text=f"%{v}", width=48, height=34, corner_radius=17, font=self.f_s, command=lambda v=v: self._set_scale(v))
+            b.pack(side="right", padx=2)
+            self.scale_btns[v] = b
+        self._set_scale(self.cfg["scale"], note=False)
+
+    def _set_scale(self, v, note=True):
+        self.cfg["scale"] = v
+        save_cfg(self.cfg)
+        for k, b in self.scale_btns.items():
+            b.configure(fg_color=ACC if k == v else CARD2, text_color="#04101c" if k == v else TXT, hover_color=ACC_H if k == v else "#26335c")
+        if note:
+            self.scale_sub.configure(text=f"%{v} kaydedildi — uygulamak için Yeniden başlat'a bas.", text_color=ACC)
+
+    def restart(self):
+        subprocess.Popen([sys.executable] + ([] if getattr(sys, "frozen", False) else [os.path.abspath(sys.argv[0])]))
+        self.destroy()
+
+    def _tab_launcher(self, pg):
+        self._sswitch(pg, "Oyun açılınca küçült", "Oyun kapanınca launcher geri gelir", "minimize")
+        self._sswitch(pg, "Windows ile başlat", "Bilgisayar açılınca Aexis Client kendiliğinden başlar (kurulu sürümde)", "autostart", self._autostart_cb)
+        c, _ = self._srow(pg, "Microsoft girişi", "Satın alınmış Minecraft hesabı için Azure Client ID gerekir")
+        self._btn(c, "Hesabı bağla", self.ms_login, 130, "acc").pack(side="right", padx=(6, 20))
+        self._btn(c, "Client ID", self.ms_dialog, 100).pack(side="right")
+
+    def _autostart_cb(self, sw):
+        if not set_autostart(self.cfg["autostart"]):
+            self.cfg["autostart"] = False
+            sw.deselect()
+            save_cfg(self.cfg)
+            self.say("Windows ile başlat sadece kurulu (exe) sürümde çalışır")
 
     def _thumb(self, p):
         if p not in self._thumbs:
@@ -1356,18 +1626,38 @@ class App(ctk.CTk):
     # ---------- hesaplar (en fazla 5, ilk eklenen ana hesap) ----------
     def _player(self):
         f = ctk.CTkScrollableFrame(self.content, fg_color=BG, corner_radius=0)
-        self._head(f, "Hesaplar", "En fazla 5 hesap kaydedebilirsin • ilk eklenen ana hesaptır")
-        act = ctk.CTkFrame(f, fg_color=CARD, corner_radius=20)
-        act.pack(fill="x", padx=20, pady=6)
-        self.av = ctk.CTkLabel(act, text="", width=72, height=72, image=ctk.CTkImage(Image.new("RGBA", (72, 72), (34, 46, 78, 255)), size=(72, 72)))
-        self.av.pack(side="left", padx=20, pady=18)
-        col = ctk.CTkFrame(act, fg_color="transparent")
-        col.pack(side="left")
-        ctk.CTkLabel(col, text="AKTİF HESAP", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=ACC).pack(anchor="w")
-        self.act_name = ctk.CTkLabel(col, text="", font=ctk.CTkFont("Segoe UI", 24, "bold"), text_color=TXT)
-        self.act_name.pack(anchor="w")
-        self.act_sub = ctk.CTkLabel(col, text="", font=self.f_s, text_color=MUT)
-        self.act_sub.pack(anchor="w")
+        self._head(f, "Oyuncu", f"Microsoft hesabına ek olarak en fazla {MAX_OFFLINE} çevrimdışı hesap • ilk eklenen ana hesaptır")
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x", padx=14, pady=4)
+        left = ctk.CTkFrame(top, fg_color=CARD, corner_radius=22, width=250, height=440)
+        left.pack(side="left", padx=6, anchor="n")
+        left.pack_propagate(False)
+        self.skin = ctk.CTkLabel(left, text="", width=120, height=240, image=ctk.CTkImage(Image.new("RGBA", (120, 240), (34, 46, 78, 255)), size=(120, 240)))
+        self.skin.pack(pady=(18, 6))
+        self.pl_name = ctk.CTkLabel(left, text="", font=ctk.CTkFont("Segoe UI", 20, "bold"), text_color=TXT)
+        self.pl_name.pack()
+        self.pl_sub = ctk.CTkLabel(left, text="", font=self.f_s, text_color=MUT)
+        self.pl_sub.pack(pady=(2, 0))
+        self.pl_uuid = ctk.CTkLabel(left, text="", font=ctk.CTkFont("Consolas", 10), text_color=MUT)
+        self.pl_uuid.pack(pady=(6, 0))
+        self.ms_out_btn = self._btn(left, "ÇIKIŞ YAP", self.ms_logout, 130, "red")
+        right = ctk.CTkFrame(top, fg_color="transparent")
+        right.pack(side="left", fill="both", expand=True, padx=6)
+        tiles = ctk.CTkFrame(right, fg_color="transparent")
+        tiles.pack(fill="x")
+        self.st = {}
+        for i, (k, cap) in enumerate([("total", "Toplam oyun süresi"), ("count", "Oyun oturumu"), ("top", "En çok oynanan")]):
+            t = ctk.CTkFrame(tiles, fg_color=CARD, corner_radius=18)
+            t.grid(row=0, column=i, padx=4, sticky="nsew")
+            tiles.grid_columnconfigure(i, weight=1, uniform="t")
+            self.st[k] = ctk.CTkLabel(t, text="", font=ctk.CTkFont("Segoe UI", 18, "bold"), text_color=TXT, anchor="w", wraplength=150, justify="left")
+            self.st[k].pack(anchor="w", padx=16, pady=(14, 0))
+            ctk.CTkLabel(t, text=cap, font=self.f_s, text_color=MUT, anchor="w").pack(anchor="w", padx=16, pady=(0, 14))
+        ctk.CTkLabel(right, text="OYUN GEÇMİŞİ", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=ACC).pack(anchor="w", padx=8, pady=(16, 4))
+        self.hist_box = ctk.CTkFrame(right, fg_color="transparent")
+        self.hist_box.pack(fill="x")
+        ctk.CTkLabel(right, text="Süreler yalnızca Aexis Client'ın başlattığı oyunlardan hesaplanır; 5 saniyeden kısa oturumlar sayılmaz.",
+                     font=ctk.CTkFont("Segoe UI", 10), text_color=MUT, wraplength=520, justify="left", anchor="w").pack(anchor="w", padx=8, pady=8)
         add = ctk.CTkFrame(f, fg_color=CARD, corner_radius=20)
         add.pack(fill="x", padx=20, pady=6)
         r = ctk.CTkFrame(add, fg_color="transparent")
@@ -1389,24 +1679,71 @@ class App(ctk.CTk):
     def _head_url(self, n, size):
         return f"https://minotar.net/helm/{urllib.parse.quote(n)}/{size}.png"
 
+    def load_skin(self, url, widget, h):
+        """Tam boy skin görseli: yüksekliğe göre orantılı yükler."""
+        def put(ci, w):
+            try:
+                widget.configure(image=ci, width=w, height=h)
+            except Exception:
+                pass
+        key = (url, "skin")
+        if key in self.icons:
+            return put(*self.icons[key])
+
+        def run():
+            try:
+                im = Image.open(io.BytesIO(http(url, binary=True))).convert("RGBA")
+                w = max(1, int(im.width * h / im.height))
+                ci = ctk.CTkImage(im.resize((w, h), Image.LANCZOS), size=(w, h))
+                self.icons[key] = (ci, w)
+                self.ui(lambda: put(ci, w))
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def refresh_stats(self):
+        r = stats_summary(self.sessions)
+        self.st["total"].configure(text=fmt_dur(r["total"]))
+        self.st["count"].configure(text=str(r["count"]))
+        self.st["top"].configure(text=r["top"] or "—")
+        for w in self.hist_box.winfo_children():
+            w.destroy()
+        if not self.sessions:
+            ctk.CTkLabel(self.hist_box, text="Henüz oyun oturumu yok.", font=self.f_s, text_color=MUT).pack(anchor="w", padx=8, pady=6)
+        for x in self.sessions[:12]:
+            c = ctk.CTkFrame(self.hist_box, fg_color=CARD, corner_radius=16)
+            c.pack(fill="x", pady=3)
+            col = ctk.CTkFrame(c, fg_color="transparent")
+            col.pack(side="left", padx=16, pady=10)
+            ctk.CTkLabel(col, text=f"{x['profile']} · {x['version']}", font=self.f_b, text_color=TXT, anchor="w").pack(anchor="w")
+            ctk.CTkLabel(col, text=time.strftime("%d.%m.%Y %H:%M", time.localtime(x["start"])), font=self.f_s, text_color=MUT, anchor="w").pack(anchor="w")
+            ctk.CTkLabel(c, text=fmt_dur(x["sec"]), font=self.f_s, text_color=MUT).pack(side="right", padx=16)
+
     def refresh_accounts(self):
-        accs, cur, use_ms = self.cfg.get("accounts", []), self.cfg["username"], self.cfg.get("use_ms")
-        an, at = self.active_account()
-        self.act_name.configure(text=an)
-        self.act_sub.configure(text=at)
-        self.load_icon(self._head_url(an, 72), self.av, 72)
-        self.acc_count.configure(text=f"{len(accs)}/5")
-        self.add_btn.configure(state="normal" if len(accs) < 5 else "disabled")
+        accs, use_ms, ms = self.cfg.get("accounts", []), self.cfg.get("use_ms"), self.cfg.get("ms")
+        cur, is_ms = self.cfg["username"], bool(self.cfg.get("use_ms") and ms)
+        an, _ = self.active_account()
+        self.pl_name.configure(text=an)
+        self.pl_sub.configure(text="Minecraft: Java Edition sahibi ✓" if is_ms else "Çevrimdışı hesap", text_color=ACC if is_ms else MUT)
+        self.pl_uuid.configure(text=ms["id"] if is_ms else offline_uuid(an))
+        self.load_skin(skin_url(an, 240), self.skin, 240)
+        if is_ms:
+            self.ms_out_btn.pack(pady=(10, 0))
+        else:
+            self.ms_out_btn.pack_forget()
+        self.refresh_stats()
+        self.acc_count.configure(text=f"{len(accs)}/{MAX_OFFLINE}")
+        self.add_btn.configure(state="normal" if can_add_offline(accs) else "disabled")
         for w in self.acc_box.winfo_children():
             w.destroy()
         if not accs:
-            ctk.CTkLabel(self.acc_box, text="Henüz hesap yok. Yukarıdan bir ad yazıp Kaydet'e bas, ilk hesap ana hesabın olur.",
+            ctk.CTkLabel(self.acc_box, text="Henüz çevrimdışı hesap yok. Yukarıdan bir ad yazıp Kaydet'e bas, ilk hesap ana hesabın olur.",
                          font=self.f_s, text_color=MUT).pack(anchor="w", pady=10)
         for i, n in enumerate(accs):
             c = self._card(self.acc_box)
-            av = ctk.CTkLabel(c, text="", width=40, height=40, image=self.ph_user())
-            av.pack(side="left", padx=(16, 10), pady=12)
-            self.load_icon(self._head_url(n, 40), av, 40)
+            av = ctk.CTkLabel(c, text="", width=34, height=70, image=self.ph_user())
+            av.pack(side="left", padx=(16, 10), pady=8)
+            self.load_skin(skin_url(n, 70), av, 70)
             ctk.CTkLabel(c, text=n, font=self.f_b, text_color=TXT).pack(side="left")
             if i == 0:
                 ctk.CTkLabel(c, text="ANA HESAP", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=ACC, fg_color=CARD2, corner_radius=12, width=86, height=24).pack(side="left", padx=10)
@@ -1415,14 +1752,12 @@ class App(ctk.CTk):
                 ctk.CTkLabel(c, text="AKTİF", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#04101c", fg_color=ACC, corner_radius=18, width=84, height=36).pack(side="right")
             else:
                 self._btn(c, "Giriş", lambda n=n: self.login_account(n), 84, "acc").pack(side="right")
-        # Microsoft hesabı
         ctk.CTkLabel(self.acc_box, text="Microsoft", font=self.f_b, text_color=TXT).pack(anchor="w", padx=6, pady=(14, 2))
-        ms = self.cfg.get("ms")
         c = self._card(self.acc_box)
         if ms:
-            av = ctk.CTkLabel(c, text="", width=40, height=40, image=self.ph_user())
-            av.pack(side="left", padx=(16, 10), pady=12)
-            self.load_icon(self._head_url(ms["name"], 40), av, 40)
+            av = ctk.CTkLabel(c, text="", width=34, height=70, image=self.ph_user())
+            av.pack(side="left", padx=(16, 10), pady=8)
+            self.load_skin(skin_url(ms["name"], 70), av, 70)
             ctk.CTkLabel(c, text=ms["name"], font=self.f_b, text_color=TXT).pack(side="left")
             ctk.CTkLabel(c, text="MICROSOFT", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color="#04101c", fg_color="#7fe0a8", corner_radius=12, width=86, height=24).pack(side="left", padx=10)
             self._btn(c, "Çıkış", self.ms_logout, 80, "red").pack(side="right", padx=(6, 14))
@@ -1438,8 +1773,8 @@ class App(ctk.CTk):
         n, accs = self.name.get().strip(), self.cfg.setdefault("accounts", [])
         if not n:
             err = "Bir hesap adı yaz."
-        elif len(accs) >= 5:
-            err = "En fazla 5 hesap ekleyebilirsin."
+        elif not can_add_offline(accs):
+            err = f"En fazla {MAX_OFFLINE} çevrimdışı hesap ekleyebilirsin."
         elif not re.fullmatch(r"[A-Za-z0-9_]{3,16}", n):
             err = "Ad 3-16 karakter olmalı (harf, rakam, _)."
         elif n.lower() in [a.lower() for a in accs]:
@@ -1542,8 +1877,14 @@ class App(ctk.CTk):
         if self.busy:
             return
         self.busy, self._server, self._stopped = True, server, False
+        self._res = res_for(self.cfg["res_mode"], self.winfo_screenwidth(), self.winfo_screenheight(), (self.cfg["res_w"], self.cfg["res_h"]))
         self.play.configure(state="disabled", text="…")
         threading.Thread(target=self.run_game, daemon=True).start()
+
+    def _record(self, c, t0):
+        pr = prof_by_id(c, c.get("profile"))
+        if add_session(self.sessions, pr["name"] if pr else c["version"], c["version"], int(t0), time.time() - t0):
+            save_sessions(self.sessions)
 
     def stop_game(self):
         p = self.proc
@@ -1589,8 +1930,7 @@ class App(ctk.CTk):
                 jw = java[:-8] + "javaw.exe"
                 if os.path.isfile(jw):
                     game_java = jw
-            ram = int(c["ram"])
-            uname, uid, token = name, str(uuid.uuid3(uuid.NAMESPACE_DNS, "OfflinePlayer:" + name)), "0"
+            uname, uid, token = name, offline_uuid(name), "0"
             if c.get("use_ms") and c.get("ms"):  # Microsoft hesabıyla çevrimiçi giriş
                 self.say("Microsoft hesabı doğrulanıyor…")
                 d = mll.microsoft_account.complete_refresh(c.get("ms_client_id", "").strip(), None, MS_REDIRECT, c["ms"]["refresh"])
@@ -1599,7 +1939,8 @@ class App(ctk.CTk):
                 save_cfg(self.cfg)
             opts = {"username": uname, "uuid": uid, "token": token,
                     "gameDirectory": inst_dir(c), "launcherName": "AexisClient",
-                    "jvmArguments": [f"-Xmx{ram}G", f"-Xms{min(2, ram)}G"] + (JVM_OPT if c["jvm_opt"] else [])}
+                    "jvmArguments": build_jvm_args(c["ram_mb"], c["jvm_opt"], c.get("extra_jvm", "")),
+                    "customResolution": True, "resolutionWidth": str(self._res[0]), "resolutionHeight": str(self._res[1])}
             if game_java:
                 opts["executablePath"] = game_java
             if server:  # sunucuya doğrudan bağlan
@@ -1615,7 +1956,7 @@ class App(ctk.CTk):
             lf.flush()
             kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
             p = subprocess.Popen(cmd, cwd=inst_dir(c), stdout=lf, stderr=subprocess.STDOUT, **kw)
-            self.proc = p
+            self.proc, t0 = p, time.time()
             self.ui(lambda: self.stop_btn.configure(state="normal"))
             try:
                 code = p.wait(timeout=START_WAIT)
@@ -1623,6 +1964,7 @@ class App(ctk.CTk):
                 code = None
             if code is not None:  # kısa sürede kapandı
                 lf.close()
+                self._record(c, t0)
                 if self._stopped:
                     self.say("Oyun durduruldu")
                     return
@@ -1632,7 +1974,12 @@ class App(ctk.CTk):
                 return
             self.ui(lambda: (self.bar.set(1), self.play.configure(state="disabled", text="●  Çalışıyor")))
             self.say("Minecraft çalışıyor")  # launcher açık kalır, oyun bitene kadar izler
+            if c.get("minimize"):
+                self.ui(self.iconify)
             code = p.wait()
+            self._record(c, t0)
+            if c.get("minimize"):
+                self.ui(self.deiconify)
             if self._stopped:
                 self.say("Oyun durduruldu")
             elif code != 0:
