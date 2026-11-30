@@ -66,13 +66,17 @@ function InitializeSetup(): Boolean;
 var
   S: String;
   Code: Integer;
+  Labels: TArrayOfString;
 begin
   Result := True;
   S := InstalledUninstallString();
   if (S = '') or WizardSilent then
     Exit;
-  case TaskDialogMsgBox('Aexis Client zaten kurulu', 'Ne yapmak istersin?', mbInformation, MB_YESNOCANCEL,
-                        ['Onar (yeniden kur)', 'Kaldır'], 0) of
+  // Not: dizi sabiti satır başına yazılırsa Inno onu bölüm etiketi sanar, o yüzden değişken kullanıyoruz
+  SetArrayLength(Labels, 2);
+  Labels[0] := 'Onar (yeniden kur)';
+  Labels[1] := 'Kaldır';
+  case TaskDialogMsgBox('Aexis Client zaten kurulu', 'Ne yapmak istersin?', mbInformation, MB_YESNOCANCEL, Labels, 0) of
     IDYES:
       RepairMode := True;
     IDNO:
