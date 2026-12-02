@@ -2205,23 +2205,23 @@ class App(ctk.CTk):
         c, server = dict(self.cfg), self._server
         mc, name = c["version"], c["username"]
         st = {"max": 1}
-        cb = {"setStatus": self.say, "setMax": lambda m: st.update(max=m),
+        cb = {"setStatus": lambda *_: None, "setMax": lambda m: st.update(max=m),  # ham lib mesajlarını (Download <hash> vb.) gizle
               "setProgress": lambda v: self.ui(lambda: self.bar.set(v / max(st["max"], 1)))}
         lf = None
         try:
-            self.say(f"{mc} indiriliyor…")
+            self.say("Minecraft Derleniyor")
             mll.install.install_minecraft_version(mc, MC_DIR, callback=cb)
             vid, java = mc, None
             try:  # Mojang'ın kendi Java'sı: bilgisayarda Java kurulu olması gerekmez
                 info = mll.runtime.get_version_runtime_information(mc, MC_DIR)
                 if info:
-                    self.say("Java hazırlanıyor…")
+                    self.say("Java yükleniyor")
                     mll.runtime.install_jvm_runtime(info["name"], MC_DIR, callback=cb)
                     java = mll.runtime.get_executable_path(info["name"], MC_DIR)
             except Exception as e:
                 self.say(f"Java indirilemedi, sistem Java'sı denenecek ({e})")
+            self.say("launcher Ayarlanıyor")
             if c["fabric"]:
-                self.say("Fabric kuruluyor…")
                 loader = mll.fabric.get_latest_loader_version()
                 mll.fabric.install_fabric(mc, MC_DIR, loader_version=loader, callback=cb, java=java)
                 vid = f"fabric-loader-{loader}-{mc}"
@@ -2232,7 +2232,6 @@ class App(ctk.CTk):
                     game_java = jw
             uname, uid, token = name, offline_uuid(name), "0"
             if c.get("use_ms") and c.get("ms"):  # Microsoft hesabıyla çevrimiçi giriş
-                self.say("Microsoft hesabı doğrulanıyor…")
                 d = mll.microsoft_account.complete_refresh(c.get("ms_client_id", "").strip(), None, MS_REDIRECT, c["ms"]["refresh"])
                 uname, uid, token = d["name"], d["id"], d["access_token"]
                 self.cfg["ms"] = {"name": d["name"], "id": d["id"], "refresh": d["refresh_token"]}
@@ -2249,7 +2248,7 @@ class App(ctk.CTk):
                 if port:
                     opts["port"] = port
             cmd = mll.command.get_minecraft_command(vid, MC_DIR, opts)
-            self.say("Başlatılıyor…")
+            self.say("Oyun Başlatılıyor")
             os.makedirs(LOG_DIR, exist_ok=True)
             lf = open(LOG_FILE, "w", encoding="utf-8", errors="replace")
             lf.write("KOMUT: " + " ".join(cmd) + "\n\n")
