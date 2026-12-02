@@ -298,7 +298,7 @@ def hex_to_hsv(c):
 
 def on_accent(c):
     r, g, b = _rgb(c)
-    return ONACC if (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 else "#ffffff"
+    return "#04101c" if (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 else "#ffffff"  # parlak vurgu -> koyu yazı
 
 
 def make_theme(accent, main, fill):
