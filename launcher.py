@@ -158,13 +158,18 @@ MAX_OFFLINE = 3  # Microsoft hesabına ek olarak en fazla 3 çevrimdışı hesap
 STATS = os.path.join(DATA, "playtime.json")
 
 
+def ram_cap(total_mb=None):
+    """Ayrılabilecek en yüksek RAM (MB): sistem RAM'inin %90'ı, en çok 64 GB."""
+    return min(65536, int(total_mb * 0.9)) if total_mb else 65536
+
+
 def parse_ram(text, total_mb=None):
     """'4256', '4256 MB', '6gb' -> MB. Sistem RAM'inin %90'ını geçemez."""
     m = re.fullmatch(r"\s*(\d+)\s*(mb|m|gb|g)?\s*", str(text).lower())
     if not m:
         raise ValueError("RAM'i sayı olarak yaz (örn. 4256)")
     mb = int(m.group(1)) * (1024 if (m.group(2) or "mb").startswith("g") else 1)
-    cap = min(65536, int(total_mb * 0.9)) if total_mb else 65536
+    cap = ram_cap(total_mb)
     if mb < 512:
         raise ValueError("En az 512 MB")
     if mb > cap:
@@ -364,7 +369,16 @@ def prof_by_id(c, pid):
 
 
 def prof_color(p):
-    return PALETTE[sum(ord(ch) for ch in p["name"]) % len(PALETTE)]
+    return p.get("color") or PALETTE[sum(ord(ch) for ch in p["name"]) % len(PALETTE)]
+
+
+def effective_ram(c):
+    """Aktif profilin kendi RAM'i varsa o, yoksa genel ayar (MB)."""
+    p = prof_by_id(c, c.get("profile"))
+    return (p or {}).get("ram_mb") or c["ram_mb"]
+
+
+CONTENT_TABS = [("mods", "Modlar", (".jar", ".disabled")), ("resourcepacks", "Texture Pack", (".zip",)), ("shaderpacks", "Shader", (".zip",))]
 
 
 def prof_initials(name):
@@ -697,6 +711,7 @@ class App(ctk.CTk):
         self.jobs = queue.Queue()
         self.after(40, self._poll)
         self.icons, self.versions, self.busy, self.cur = {}, [], False, "home"
+        self.pf_tab = "mods"  # profil sayfasında açık içerik sekmesi
         self.sid = self.offset = 0
         self._fc, self.slide_i, self._sid_after, self._thumbs = {}, 0, None, {}
         self.dirty, self.pack_hits, self.recent_done, self._server = True, None, False, None
@@ -1246,7 +1261,7 @@ class App(ctk.CTk):
         cv.create_text(int(64 * f), self.ch - int(360 * f), text="AEXIS", font=big, fill="#ffffff", anchor="w", tags="hero")
         mode = "Fabric" if self.cfg["fabric"] else "Vanilla"
         cv.create_text(int(66 * f), self.ch - int(306 * f), text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", int(16 * f)), fill="#e3f1ff", anchor="w", tags="hero")
-        cv.create_text(int(66 * f), self.ch - int(278 * f), text=f"{self.cfg['version']} · {mode} · {self.cfg['ram_mb']} MB RAM", font=ctk.CTkFont("Segoe UI", int(13 * f), "bold"), fill="#6fcfff", anchor="w")
+        cv.create_text(int(66 * f), self.ch - int(278 * f), text=f"{self.cfg['version']} · {mode} · {effective_ram(self.cfg)} MB RAM", font=ctk.CTkFont("Segoe UI", int(13 * f), "bold"), fill="#6fcfff", anchor="w")
         cv.create_window(int(40 * f), self.ch - int(40 * f), anchor="sw", window=self.panel)
         self._hero(self._bg_choice())
         self.after(120, self._tint)
@@ -1289,56 +1304,245 @@ class App(ctk.CTk):
         self.pf_name.pack(anchor="w")
         self.pf_sub = ctk.CTkLabel(col, text="", font=self.f_s, text_color=MUT, anchor="w")
         self.pf_sub.pack(anchor="w")
-        self._btn(hd, "▶  Oyna", self.start, 110, "acc").pack(side="right", padx=18)
+        self._btn(hd, "⚙", self.profile_settings, 44).pack(side="right", padx=(0, 18))  # sağdan sola: önce dişli, sonra Oyna
+        self._btn(hd, "▶  Oyna", self.start, 110, "acc").pack(side="right", padx=(0, 8))
         row = ctk.CTkFrame(f, fg_color="transparent")
-        row.pack(fill="x", padx=20, pady=4)
-        self._btn(row, "Sürümü değiştir", self.pick_version, 150).pack(side="left", padx=(0, 8))
-        self._btn(row, "Mods klasörü", lambda: self.open_dir(os.path.join(inst_dir(self.cfg), "mods")), 130).pack(side="left", padx=(0, 8))
-        self._btn(row, "Loglar", self.open_game_logs, 90).pack(side="left", padx=(0, 8))
-        self._btn(row, "Aexis Paketi", lambda: self.show("client"), 120).pack(side="left", padx=(0, 8))
-        self.pf_del = self._btn(row, "Profili sil", self.del_profile, 120, "red")
-        self.pf_del.pack(side="right")
-        ctk.CTkLabel(f, text="İçerik", font=self.f_b, text_color=TXT).pack(anchor="w", padx=24, pady=(14, 2))
+        row.pack(fill="x", padx=20, pady=(6, 4))
+        self.pf_tabs = {}
+        for k, t, _ in CONTENT_TABS:
+            b = ctk.CTkButton(row, text=t, width=len(t) * 8 + 40, height=34, corner_radius=17, font=self.f_s, command=lambda k=k: self._pf_set_tab(k))
+            b.pack(side="left", padx=(0, 6))
+            self.pf_tabs[k] = b
+        self._btn(row, "Aexis Paketi", lambda: self.show("client"), 120).pack(side="right")
+        self._btn(row, "Klasörü aç", lambda: self.open_dir(os.path.join(inst_dir(self.cfg), self.pf_tab)), 110).pack(side="right", padx=(0, 8))
         self.pf_box = ctk.CTkFrame(f, fg_color="transparent")
-        self.pf_box.pack(fill="x", padx=16)
+        self.pf_box.pack(fill="x", padx=16, pady=(8, 0))
         return f
+
+    def _pf_set_tab(self, k):
+        self.pf_tab = k
+        self.refresh_profile()
 
     def refresh_profile(self):
         p = prof_by_id(self.cfg, self.cfg["profile"])
         self.pf_icon.configure(text=prof_initials(p["name"]), fg_color=prof_color(p))
         self.pf_name.configure(text=p["name"])
-        d = os.path.join(inst_dir(self.cfg), "mods")
-        files = sorted(x for x in os.listdir(d) if x.endswith((".jar", ".disabled")))
-        self.pf_sub.configure(text=f"{p['version']}  •  {'Fabric' if p['fabric'] else 'Vanilla'}  •  {len(files)} mod")
-        self.pf_del.configure(text="Profili sil", fg_color=CARD2)
+        base = inst_dir(self.cfg)
+        found = {}
+        for k, _, ext in CONTENT_TABS:
+            d = os.path.join(base, k)
+            os.makedirs(d, exist_ok=True)
+            found[k] = sorted(x for x in os.listdir(d) if x.endswith(ext))
+        self.pf_sub.configure(text=f"{p['version']}  •  {'Fabric' if p['fabric'] else 'Vanilla'}  •  {len(found['mods'])} mod  •  {effective_ram(self.cfg)} MB RAM")
+        for k, t, _ in CONTENT_TABS:
+            on = k == self.pf_tab
+            self.pf_tabs[k].configure(text=f"{t} ({len(found[k])})", fg_color=ACC if on else CARD, hover_color=ACC_H if on else CARD2, text_color=ONACC if on else TXT)
+        sub, files = self.pf_tab, found[self.pf_tab]
+        d = os.path.join(base, sub)
         for w in self.pf_box.winfo_children():
             w.destroy()
         if not files:
-            ctk.CTkLabel(self.pf_box, text="Bu profilde mod yok. Mod Kütüphanesi'nden kurabilirsin.", font=self.f_s, text_color=MUT).pack(anchor="w", pady=8)
+            msg = {"mods": "Bu profilde mod yok. Mod Kütüphanesi'nden kurabilirsin.",
+                   "resourcepacks": "Texture pack yok. “Klasörü aç” ile .zip dosyalarını buraya at.",
+                   "shaderpacks": "Shader yok. “Klasörü aç” ile .zip dosyalarını buraya at."}[sub]
+            ctk.CTkLabel(self.pf_box, text=msg, font=self.f_s, text_color=MUT).pack(anchor="w", pady=8)
         for fn in files:
             on = not fn.endswith(".disabled")
             c = self._card(self.pf_box)
             ctk.CTkLabel(c, text=fn.replace(".disabled", ""), font=self.f_s, text_color=TXT if on else MUT).pack(side="left", padx=(18, 8), pady=14)
             ctk.CTkLabel(c, text=f"{os.path.getsize(os.path.join(d, fn)) / 1048576:.1f} MB", font=self.f_s, text_color=MUT).pack(side="left")
-            self._btn(c, "Sil", lambda fn=fn: self.del_mod_file(fn), 70, "red").pack(side="right", padx=(6, 14))
-            sw = ctk.CTkSwitch(c, text="", width=44, progress_color=ACC, command=lambda fn=fn: self.toggle_mod_file(fn))
-            sw.pack(side="right")
-            sw.select() if on else sw.deselect()
+            self._btn(c, "Sil", lambda fn=fn: self.del_content_file(sub, fn), 70, "red").pack(side="right", padx=(6, 14))
+            if sub == "mods":  # ponytail: texture/shader için aç-kapa yok; Minecraft bunları oyun içinden seçtiriyor
+                sw = ctk.CTkSwitch(c, text="", width=44, progress_color=ACC, command=lambda fn=fn: self.toggle_mod_file(fn))
+                sw.pack(side="right")
+                sw.select() if on else sw.deselect()
 
-    def del_profile(self):
+    def del_content_file(self, sub, fn):
+        if sub == "mods":
+            return self.del_mod_file(fn)
+        try:
+            os.remove(os.path.join(inst_dir(self.cfg), sub, fn))
+        except OSError:
+            pass
+        self.refresh_profile()
+
+    def del_profile(self, btn, win=None):
+        """İki basışlı silme: ilk basış onay ister, ikincisi siler."""
         if len(self.cfg["profiles"]) <= 1:
             return self.say("En az bir profil kalmalı")
         if not self._del_armed:
             self._del_armed = True
-            self.pf_del.configure(text="Emin misin? Tekrar bas", fg_color=RED)
-            self.after(4000, lambda: setattr(self, "_del_armed", False) or (self.pf_del.configure(text="Profili sil", fg_color=CARD2) if self.cur == "profile" else None))
+            btn.configure(text="Emin misin? Tekrar bas", fg_color=RED)
+
+            def reset():
+                self._del_armed = False
+                try:
+                    btn.configure(text="Profili sil", fg_color=CARD2)
+                except Exception:  # pencere kapanmış olabilir
+                    pass
+            self.after(4000, reset)
             return
         p = prof_by_id(self.cfg, self.cfg["profile"])
         self.cfg["profiles"] = [x for x in self.cfg["profiles"] if x["id"] != p["id"]]
         shutil.rmtree(os.path.join(INST_DIR, p["dir"]), ignore_errors=True)
         self._del_armed = False
+        if win:
+            win.destroy()
         self.select_profile(self.cfg["profiles"][0]["id"])
         self.say(f"{p['name']} profili silindi")
+
+    # ---------- profil ayarları (sadece aktif profile özel) ----------
+    def profile_settings(self):
+        p = prof_by_id(self.cfg, self.cfg["profile"])
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title(f"{p['name']} · Ayarlar")
+        win.geometry("720x480")
+        win.resizable(False, False)
+        win.after(100, win.grab_set)
+        side = ctk.CTkFrame(win, fg_color=SIDE, corner_radius=0, width=200)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        ctk.CTkLabel(side, text="PROFİL AYARLARI", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=MUT).pack(anchor="w", padx=20, pady=(22, 8))
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(side="left", fill="both", expand=True, padx=26, pady=22)
+        pages = {"Genel": self._pset_general, "Java and memory": self._pset_memory}
+        btns = {}
+
+        def go(n):
+            for w in body.winfo_children():
+                w.destroy()
+            for k, b in btns.items():
+                on = k == n
+                b.configure(fg_color=ACC if on else "transparent", text_color=ONACC if on else TXT, hover_color=ACC_H if on else CARD2)
+            pages[n](body, win)
+        for n in pages:
+            b = ctk.CTkButton(side, text=n, anchor="w", height=38, corner_radius=14, font=self.f_b, command=lambda n=n: go(n))
+            b.pack(fill="x", padx=12, pady=3)
+            btns[n] = b
+        go("Genel")
+
+    def _pset_general(self, body, win):
+        p = prof_by_id(self.cfg, self.cfg["profile"])
+        ctk.CTkLabel(body, text="Genel", font=self.f_h, text_color=TXT).pack(anchor="w")
+        ctk.CTkLabel(body, text="İkon", font=self.f_b, text_color=TXT).pack(anchor="w", pady=(18, 6))
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(anchor="w")
+        prev = ctk.CTkLabel(row, text=prof_initials(p["name"]), width=64, height=64, corner_radius=18, fg_color=prof_color(p),
+                            text_color="#06101e", font=ctk.CTkFont("Segoe UI", 22, "bold"))
+        prev.pack(side="left", padx=(0, 16))
+        grid = ctk.CTkFrame(row, fg_color="transparent")
+        grid.pack(side="left")
+
+        def pick(col):
+            p["color"] = col
+            save_cfg(self.cfg)
+            prev.configure(fg_color=col)
+            self.refresh_chips()
+            self.refresh_profile()
+        for i, col in enumerate(PALETTE):
+            ctk.CTkButton(grid, text="", width=28, height=28, corner_radius=14, fg_color=col, hover_color=col,
+                          command=lambda c=col: pick(c)).grid(row=i // 4, column=i % 4, padx=3, pady=3)
+        ctk.CTkLabel(body, text="Sürüm", font=self.f_b, text_color=TXT).pack(anchor="w", pady=(20, 6))
+        vers = self.versions or [p["version"]]
+        if p["version"] not in vers:
+            vers = [p["version"]] + vers
+        om = ctk.CTkOptionMenu(body, values=vers, width=240, height=38, corner_radius=19, fg_color=CARD, button_color=CARD2, command=self.set_version)
+        om.set(p["version"])
+        om.pack(anchor="w")
+        ctk.CTkLabel(body, text="Profili sil", font=self.f_b, text_color=TXT).pack(anchor="w", pady=(22, 2))
+        ctk.CTkLabel(body, text="Profilin klasörü, modları ve ayarları kalıcı olarak silinir.", font=self.f_s, text_color=MUT).pack(anchor="w")
+        btn = self._btn(body, "Profili sil", None, 140, "red")
+        btn.configure(command=lambda: self.del_profile(btn, win))
+        btn.pack(anchor="w", pady=10)
+
+    def _pset_memory(self, body, win):
+        p = prof_by_id(self.cfg, self.cfg["profile"])
+        tot = total_ram_mb()
+        steps = max(1, (ram_cap(tot) - 512) // 256)
+        top = 512 + steps * 256  # kaydırıcı 256 MB adımlarla 512 MB'tan üst sınıra gider
+        ctk.CTkLabel(body, text="Java and memory", font=self.f_h, text_color=TXT).pack(anchor="w")
+        info = ctk.CTkLabel(body, text=(f"Sistem RAM: {tot} MB • en fazla {ram_cap(tot)} MB" if tot else "Bu profil açılırken kullanılacak RAM"),
+                            font=self.f_s, text_color=MUT, anchor="w")
+        info.pack(anchor="w", pady=(2, 14))
+        card = ctk.CTkFrame(body, fg_color=CARD, corner_radius=18)
+        card.pack(fill="x")
+        top_row = ctk.CTkFrame(card, fg_color="transparent")
+        top_row.pack(fill="x", padx=20, pady=(16, 0))
+        use = ctk.CTkSwitch(top_row, text="Bu profil için özel RAM", font=self.f_b, progress_color=ACC)
+        use.pack(side="left")
+        ent = ctk.CTkEntry(top_row, width=90, height=34, corner_radius=17, justify="center", fg_color=BG, border_color=CARD2)
+        ent.pack(side="right")
+        ctk.CTkLabel(top_row, text="MB", font=self.f_s, text_color=MUT).pack(side="right", padx=(0, 6))
+        sl = ctk.CTkSlider(card, from_=512, to=top, number_of_steps=steps, progress_color=ACC, button_color=ACC_H, button_hover_color=ACC_H)
+        sl.pack(fill="x", padx=20, pady=(14, 4))
+        lim = ctk.CTkFrame(card, fg_color="transparent")
+        lim.pack(fill="x", padx=20, pady=(0, 14))
+        ctk.CTkLabel(lim, text="512 MB", font=self.f_s, text_color=MUT).pack(side="left")
+        ctk.CTkLabel(lim, text=f"{top / 1024:.1f} GB", font=self.f_s, text_color=MUT).pack(side="right")
+        ctk.CTkLabel(body, text=f"Kapalıyken genel ayardaki değer kullanılır ({self.cfg['ram_mb']} MB). Genel değer: Ayarlar › Oyun.",
+                     font=self.f_s, text_color=MUT, anchor="w", wraplength=440, justify="left").pack(anchor="w", pady=(10, 0))
+
+        def show_val(v):
+            ent.configure(state="normal")
+            ent.delete(0, "end")
+            ent.insert(0, str(v))
+            sl.set(min(max(v, 512), top))
+
+        def commit(v):
+            p["ram_mb"] = v
+            save_cfg(self.cfg)
+            self._draw_home()
+            self.refresh_profile()
+
+        def set_enabled(on):
+            st = "normal" if on else "disabled"
+            sl.configure(state=st)
+            ent.configure(state=st)
+
+        def toggle():
+            if use.get():
+                set_enabled(True)
+                commit(int(round(sl.get())))
+            else:
+                p.pop("ram_mb", None)
+                save_cfg(self.cfg)
+                show_val(self.cfg["ram_mb"])
+                set_enabled(False)
+                self._draw_home()
+                self.refresh_profile()
+        use.configure(command=toggle)
+
+        def dragging(v):  # sürüklerken sadece sayıyı göster, bırakınca kaydet
+            ent.delete(0, "end")
+            ent.insert(0, str(int(round(v))))
+        sl.configure(command=dragging)
+        sl.bind("<ButtonRelease-1>", lambda e: commit(int(round(sl.get()))) if use.get() else None, add="+")
+
+        def typed(e=None):
+            try:
+                if not use.get():
+                    return
+                try:
+                    v = parse_ram(ent.get(), tot)
+                except ValueError as err:
+                    info.configure(text=str(err), text_color=RED)
+                    show_val(p.get("ram_mb") or self.cfg["ram_mb"])
+                    return
+                info.configure(text=f"Sistem RAM: {tot} MB • en fazla {ram_cap(tot)} MB" if tot else "Bu profil açılırken kullanılacak RAM", text_color=MUT)
+                if v != p.get("ram_mb"):
+                    show_val(v)
+                    commit(v)
+            except Exception:  # pencere kapanırken FocusOut gelebilir
+                pass
+        ent.bind("<Return>", typed)
+        ent.bind("<FocusOut>", typed)
+        cur = p.get("ram_mb")
+        show_val(cur or self.cfg["ram_mb"])
+        if cur:
+            use.select()
+        else:
+            use.deselect()
+            set_enabled(False)
 
     def _rename_idx(self, old, new):
         idx = load_idx(self.cfg)
@@ -2238,7 +2442,7 @@ class App(ctk.CTk):
                 save_cfg(self.cfg)
             opts = {"username": uname, "uuid": uid, "token": token,
                     "gameDirectory": inst_dir(c), "launcherName": "AexisClient",
-                    "jvmArguments": build_jvm_args(c["ram_mb"], c["jvm_opt"], c.get("extra_jvm", "")),
+                    "jvmArguments": build_jvm_args(effective_ram(c), c["jvm_opt"], c.get("extra_jvm", "")),
                     "customResolution": True, "resolutionWidth": str(self._res[0]), "resolutionHeight": str(self._res[1])}
             if game_java:
                 opts["executablePath"] = game_java

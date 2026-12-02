@@ -140,6 +140,26 @@ def test_three_presets_are_valid():
         L.make_theme(L.parse_hex(th["accent"]), L.parse_hex(th["main"]), L.parse_hex(th["fill"]))
 
 
+# --- profil bazlı RAM + ikon rengi ---
+def test_effective_ram_profile_overrides_global():
+    c = {"ram_mb": 4096, "profile": "a", "profiles": [{"id": "a", "ram_mb": 6144}, {"id": "b"}]}
+    assert L.effective_ram(c) == 6144
+    c["profile"] = "b"
+    assert L.effective_ram(c) == 4096  # profilde özel RAM yoksa genel ayar
+    c["profile"] = "yok"
+    assert L.effective_ram(c) == 4096
+
+def test_ram_cap():
+    assert L.ram_cap(8000) == 7200 and L.ram_cap(None) == 65536 and L.ram_cap(10 ** 6) == 65536
+
+def test_prof_color_custom_and_default():
+    assert L.prof_color({"name": "x", "color": "#123456"}) == "#123456"
+    assert L.prof_color({"name": "x"}) in L.PALETTE
+
+def test_content_tabs_folders():
+    assert [k for k, _, _ in L.CONTENT_TABS] == ["mods", "resourcepacks", "shaderpacks"]
+
+
 # --- arka planlar ---
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
