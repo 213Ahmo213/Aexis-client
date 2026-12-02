@@ -81,9 +81,8 @@ PACK = ["fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "imm
 JVM_OPT = ["-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=200", "-XX:+DisableExplicitGC",
            "-XX:G1NewSizePercent=30", "-XX:G1ReservePercent=20"]
 RED_THEME = {"accent": "#e23140", "main": "#120a0c", "fill": "#241417"}  # varsayılan kızıl tema
-OLD_BLUE_THEME = {"accent": "#2bb6ff", "main": "#0a0e1a", "fill": "#131a2d"}  # eski varsayılan (migrasyon için)
 DEFAULTS = {"version": "1.21.1", "username": "Player", "fabric": True, "ram_mb": 4096, "jvm_opt": True, "extra_jvm": "",
-            "bg": "auto", "ms_client_id": "", "theme": dict(RED_THEME), "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
+            "bg": "auto", "ms_client_id": "", "theme": dict(RED_THEME), "theme_red_v2": True, "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
             "minimize": False, "autostart": False}
 
 
@@ -99,8 +98,9 @@ def load_cfg():
         c.update(saved)
         if "ram_mb" not in saved and "ram" in saved:  # eski GB ayarını MB'a çevir
             c["ram_mb"] = int(saved["ram"]) * 1024
-        if c.get("theme") == OLD_BLUE_THEME:  # tema hiç özelleştirilmemişse yeni kızıl varsayılana geç
+        if not saved.get("theme_red_v2"):  # bu sürümde eski kurulumları bir kez kızıl temaya geçir
             c["theme"] = dict(RED_THEME)
+            c["theme_red_v2"] = True
     except Exception:
         pass
     return c
