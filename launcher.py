@@ -1,3 +1,4 @@
+import colorsys
 import io
 import json
 import os
@@ -57,14 +58,19 @@ os.makedirs(BG_DIR, exist_ok=True)
 LOG_DIR = os.path.join(DATA, "logs")
 LOG_FILE = os.path.join(LOG_DIR, "launch.log")
 START_WAIT = 15  # oyun bu süreden önce kapanırsa "açılamadı" sayılır
-BUILTIN_BG = [("Gün batımı", "assets/bg1.jpg"), ("Gece", "assets/bg2.jpg"), ("Nether", "assets/bg_nether.jpg"),
-              ("End", "assets/bg_end.jpg"), ("Mağara", "assets/bg_cave.jpg")]
+BUILTIN_BG = [("PvP Düello", "assets/pvp_duel.jpg", False), ("Nether Köprüsü", "assets/pvp_koprusu.jpg", False),
+              ("Elytra Savaşı", "assets/pvp_elytra.jpg", False), ("Mor Voxel", "assets/aexis_mor_voxel.jpg", True),
+              ("Neon Dünya", "assets/aexis_neon_dunya.jpg", True), ("Neon Pixel", "assets/aexis_neon_pixel.jpg", True),
+              ("Mor-Siyah", "assets/aexis_mor_siyah.jpg", True), ("Ay Vadisi", "assets/ay_vadisi.jpg", False),
+              ("Aurora Gölü", "assets/aurora_golu.jpg", False), ("Kiraz Vadisi", "assets/kiraz_vadisi.jpg", False),
+              ("Kızıl Ay", "assets/kizil_ay_kalesi.jpg", True)]  # 3. alan: görselin içinde AEXIS logosu var mı
 
 BG, SIDE, CARD, CARD2 = "#0a0e1a", "#0d1322", "#131a2d", "#1b2542"
 ACC, ACC_H, TXT, MUT, RED = "#2bb6ff", "#6fcfff", "#e8eefc", "#8794b5", "#e5484d"
 W, H, SW, RW = 1340, 780, 236, 288
 CW, CH = W - SW - RW, H
 PILL, EDGE = "#0c1120", "#222b44"
+HOV2, ONACC = "#26335c", "#04101c"  # tema: kart üstü hover rengi, vurgu üstündeki yazı rengi
 
 API = "https://api.modrinth.com/v2"
 UA = {"User-Agent": "AexisClient/1.0"}
@@ -76,7 +82,7 @@ PACK = ["fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "imm
 JVM_OPT = ["-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=200", "-XX:+DisableExplicitGC",
            "-XX:G1NewSizePercent=30", "-XX:G1ReservePercent=20"]
 DEFAULTS = {"version": "1.21.1", "username": "Player", "fabric": True, "ram_mb": 4096, "jvm_opt": True, "extra_jvm": "",
-            "bg": "auto", "ms_client_id": "", "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
+            "bg": "auto", "ms_client_id": "", "theme": {"accent": "#2bb6ff", "main": "#0a0e1a", "fill": "#131a2d"}, "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
             "minimize": False, "autostart": False}
 
 
@@ -118,7 +124,7 @@ def fmt(n):
 
 
 def bg_list():
-    out = list(BUILTIN_BG)
+    out = [(n, p) for n, p, _ in BUILTIN_BG]
     try:
         for f in sorted(os.listdir(BG_DIR)):
             if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
@@ -126,6 +132,10 @@ def bg_list():
     except OSError:
         pass
     return out
+
+
+def has_logo(p):
+    return any(p == q and logo for _, q, logo in BUILTIN_BG)
 
 
 def bg_file(p):
@@ -216,6 +226,88 @@ def total_ram_mb():
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 1048576
     except Exception:
         return None
+
+
+NAV_ROW, NAV_H, NAV_PAD = 46, 42, 4  # sol menü satır yüksekliği, kutu yüksekliği, üst boşluk (tasarım px)
+
+
+def ease_out(t):
+    return 1 - (1 - t) ** 3
+
+
+def nav_y(i, row, pad=4):
+    return pad + i * row
+
+
+def nav_index(y, row, pad, n):
+    i = (y - pad) // row
+    return int(i) if y >= pad and 0 <= i < n else None
+
+
+SCALE_MIN, SCALE_MAX = 80, 150
+THEMES = {"Mavi": {"accent": "#2bb6ff", "main": "#0a0e1a", "fill": "#131a2d"},
+          "Mor": {"accent": "#a259ff", "main": "#0d0a1a", "fill": "#1a1330"},
+          "Kızıl": {"accent": "#ff4d5e", "main": "#120a0c", "fill": "#241418"}}
+
+
+def parse_scale(text):
+    m = re.fullmatch(r"\s*(\d{1,3})\s*%?\s*", str(text))
+    if not m:
+        raise ValueError(f"Sayı yaz ({SCALE_MIN}–{SCALE_MAX})")
+    v = int(m.group(1))
+    if not SCALE_MIN <= v <= SCALE_MAX:
+        raise ValueError(f"{SCALE_MIN}–{SCALE_MAX} arası olmalı")
+    return v
+
+
+def parse_hex(text):
+    t = str(text).strip().lstrip("#").lower()
+    if re.fullmatch(r"[0-9a-f]{3}", t):
+        t = "".join(c * 2 for c in t)
+    if not re.fullmatch(r"[0-9a-f]{6}", t):
+        raise ValueError("Renk kodu: #RRGGBB")
+    return "#" + t
+
+
+def _rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(v))) for v in rgb)
+
+
+def mix(a, b, t):
+    return _hex(tuple(round(x + (y - x) * t) for x, y in zip(_rgb(a), _rgb(b))))
+
+
+def shade(c, mult, add=0):
+    return _hex(tuple(round(v * mult + add) for v in _rgb(c)))
+
+
+def hsv_to_hex(h, s, v):
+    return _hex(tuple(round(x * 255) for x in colorsys.hsv_to_rgb(h, s, v)))
+
+
+def hex_to_hsv(c):
+    return colorsys.rgb_to_hsv(*(v / 255 for v in _rgb(c)))
+
+
+def on_accent(c):
+    r, g, b = _rgb(c)
+    return ONACC if (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 else "#ffffff"
+
+
+def make_theme(accent, main, fill):
+    """3 renkten tüm arayüz paletini türetir: butonlar (accent), ana renk (main), dolgu/kartlar (fill)."""
+    return {"ACC": accent, "ACC_H": mix(accent, "#ffffff", 0.35), "ONACC": on_accent(accent),
+            "BG": main, "SIDE": mix(main, "#ffffff", 0.025), "PILL": mix(main, "#ffffff", 0.012),
+            "CARD": fill, "CARD2": shade(fill, 1.42, 3), "HOV2": shade(fill, 1.9, 6), "EDGE": shade(fill, 1.55, 3)}
+
+
+def set_theme(t):
+    global BG, SIDE, PILL, CARD, CARD2, HOV2, EDGE, ACC, ACC_H, ONACC
+    BG, SIDE, PILL, CARD, CARD2, HOV2, EDGE, ACC, ACC_H, ONACC = (t[k] for k in ("BG", "SIDE", "PILL", "CARD", "CARD2", "HOV2", "EDGE", "ACC", "ACC_H", "ONACC"))
 
 
 def offline_uuid(name):
@@ -382,7 +474,7 @@ class ModRow(ctk.CTkFrame):
         if self.pid in load_idx(self.app.cfg):
             self.btn.configure(text="KALDIR", fg_color=CARD2, hover_color=RED, text_color=TXT, state="normal")
         else:
-            self.btn.configure(text="KUR", fg_color=ACC, hover_color=ACC_H, text_color="#04101c", state="normal")
+            self.btn.configure(text="KUR", fg_color=ACC, hover_color=ACC_H, text_color=ONACC, state="normal")
 
     def click(self):
         c, idx = self.app.cfg, load_idx(self.app.cfg)
@@ -410,7 +502,7 @@ class ModRow(ctk.CTkFrame):
 
 
 NAV = [("home", "⌂", "Ana Sayfa"), ("servers", "☰", "Sunucular"), ("store", "▦", "Mod Kütüphanesi"), ("downloads", "↓", "İndirmeler"),
-       ("client", "⚡", "Aexis Client"), ("player", "☺", "Oyuncu"), ("settings", "⚙", "Ayarlar")]
+       ("player", "☺", "Oyuncu"), ("settings", "⚙", "Ayarlar")]
 ORDER = ["home", "profile", "servers", "store", "downloads", "client", "player", "settings"]  # sayfa kayma yönü için sıra
 
 
@@ -437,6 +529,124 @@ class ModCard(ModRow):
         self.refresh()
 
 
+class ThemeDialog(ctk.CTkToplevel):
+    """Renk paleti: butonlar / ana renk / dolgu için 3 renk seçilir (renk karesi + renk tonu çubuğu)."""
+    SLOTS = [("accent", "Butonlar"), ("main", "Ana renk"), ("fill", "Dolgu")]
+
+    def __init__(self, app):
+        super().__init__(app, fg_color=BG)
+        self.app, self.work, self.slot = app, dict(app.cfg["theme"]), "accent"
+        sf = app._get_window_scaling()
+        self.cw, self.chh, self.hh, self.ph = int(300 * sf), int(190 * sf), int(18 * sf), int(66 * sf)
+        self.title("Tema ayarla")
+        self.geometry("360x660")
+        self.resizable(False, False)
+        self.after(100, self.grab_set)
+        ctk.CTkLabel(self, text="Tema ayarla", font=app.f_h, text_color=TXT).pack(pady=(18, 0))
+        ctk.CTkLabel(self, text="Bir bölüm seç; rengi kareden ve renk çubuğundan belirle.", font=app.f_s, text_color=MUT, wraplength=320).pack()
+        pr = ctk.CTkFrame(self, fg_color="transparent")
+        pr.pack(pady=(12, 4))
+        for name in THEMES:
+            app._btn(pr, name, lambda n=name: self._preset(n), 90).pack(side="left", padx=3)
+        sl = ctk.CTkFrame(self, fg_color="transparent")
+        sl.pack(pady=6)
+        self.slot_btns = {}
+        for k, t in self.SLOTS:
+            b = ctk.CTkButton(sl, text=t, width=100, height=36, corner_radius=18, font=app.f_b, command=lambda k=k: self._pick(k))
+            b.pack(side="left", padx=3)
+            self.slot_btns[k] = b
+        self.sv = Canvas(self, width=self.cw, height=self.chh, highlightthickness=0, bd=0, cursor="crosshair")
+        self.sv.pack(pady=(8, 6))
+        self.hue = Canvas(self, width=self.cw, height=self.hh, highlightthickness=0, bd=0, cursor="hand2")
+        self.hue.pack(pady=(0, 8))
+        for cv, fn in ((self.sv, self._sv_event), (self.hue, self._hue_event)):
+            cv.bind("<Button-1>", fn)
+            cv.bind("<B1-Motion>", fn)
+        self.hex = ctk.CTkEntry(self, width=120, height=36, corner_radius=18, justify="center", fg_color=CARD, border_color=CARD2)
+        self.hex.pack()
+        self.hex.bind("<Return>", self._hex_event)
+        self.prev = Canvas(self, width=self.cw, height=self.ph, highlightthickness=0, bd=0)
+        self.prev.pack(pady=10)
+        bt = ctk.CTkFrame(self, fg_color="transparent")
+        bt.pack(pady=4)
+        app._btn(bt, "Uygula", self._apply, 110, "acc").pack(side="left", padx=4)
+        app._btn(bt, "Sıfırla", lambda: self._preset("Mavi"), 100).pack(side="left", padx=4)
+        app._btn(bt, "İptal", self.destroy, 90).pack(side="left", padx=4)
+        hx = Image.linear_gradient("L").rotate(90, expand=True).resize((self.cw, self.hh))  # solda 0 -> sağda 255
+        full = Image.new("L", (self.cw, self.hh), 255)
+        self._hue_img = ImageTk.PhotoImage(Image.merge("HSV", (hx, full, full)).convert("RGB"))
+        self._pick("accent")
+
+    def _make_sv(self):
+        w, h = self.cw, self.chh
+        base = Image.new("RGB", (w, h), _rgb(hsv_to_hex(self.h, 1, 1)))
+        mx = ImageOps.invert(Image.linear_gradient("L").rotate(90, expand=True).resize((w, h)))  # solda beyaz
+        im = Image.composite(Image.new("RGB", (w, h), (255, 255, 255)), base, mx)
+        return ImageTk.PhotoImage(Image.composite(Image.new("RGB", (w, h), (0, 0, 0)), im, Image.linear_gradient("L").resize((w, h))))  # altta siyah
+
+    def _pick(self, k):
+        self.slot = k
+        self.h, self.s, self.v = hex_to_hsv(self.work[k])
+        self.h = min(self.h, 0.999)
+        self._redraw()
+
+    def _redraw(self):
+        self._sv_img = self._make_sv()
+        self.sv.delete("all")
+        self.sv.create_image(0, 0, image=self._sv_img, anchor="nw")
+        x, y = self.s * self.cw, (1 - self.v) * self.chh
+        self.sv.create_oval(x - 8, y - 8, x + 8, y + 8, outline="#000000", width=3)
+        self.sv.create_oval(x - 7, y - 7, x + 7, y + 7, outline="#ffffff", width=2)
+        self.hue.delete("all")
+        self.hue.create_image(0, 0, image=self._hue_img, anchor="nw")
+        hx = self.h * self.cw
+        self.hue.create_rectangle(hx - 3, 0, hx + 3, self.hh, fill="#ffffff", outline="#000000")
+        self.work[self.slot] = hsv_to_hex(self.h, self.s, self.v)
+        self.hex.delete(0, "end")
+        self.hex.insert(0, self.work[self.slot])
+        for k, b in self.slot_btns.items():
+            on = k == self.slot
+            b.configure(fg_color=self.work[k], hover_color=self.work[k], text_color=on_accent(self.work[k]) if k != "main" else "#ffffff",
+                        border_width=3 if on else 0, border_color="#ffffff")
+        t = make_theme(self.work["accent"], self.work["main"], self.work["fill"])
+        p, w, h = self.prev, self.cw, self.ph
+        p.delete("all")
+        p.configure(bg=t["BG"])
+        p.create_rectangle(0, 0, int(w * 0.26), h, fill=t["SIDE"], outline="")
+        p.create_rectangle(10, 12, int(w * 0.26) - 10, 28, fill=t["CARD2"], outline=t["ACC"])
+        p.create_rectangle(10, 36, int(w * 0.26) - 10, 46, fill=t["CARD"], outline="")
+        p.create_rectangle(int(w * 0.30), 8, w - 8, h - 8, fill=t["CARD"], outline=t["EDGE"])
+        p.create_rectangle(int(w * 0.34), h // 2 - 12, int(w * 0.34) + 78, h // 2 + 12, fill=t["ACC"], outline="")
+        p.create_text(int(w * 0.34) + 39, h // 2, text="Oyna", fill=t["ONACC"], font=("Segoe UI", 9, "bold"))
+        p.create_rectangle(int(w * 0.34) + 90, h // 2 - 12, w - 20, h // 2 + 12, fill=t["CARD2"], outline="")
+
+    def _sv_event(self, e):
+        self.s = max(0.0, min(1.0, e.x / self.cw))
+        self.v = 1 - max(0.0, min(1.0, e.y / self.chh))
+        self._redraw()
+
+    def _hue_event(self, e):
+        self.h = max(0.0, min(0.999, e.x / self.cw))
+        self._redraw()
+
+    def _hex_event(self, e=None):
+        try:
+            self.h, self.s, self.v = hex_to_hsv(parse_hex(self.hex.get()))
+            self.h = min(self.h, 0.999)
+        except ValueError:
+            pass
+        self._redraw()
+
+    def _preset(self, name):
+        self.work = dict(THEMES[name])
+        self._pick(self.slot)
+
+    def _apply(self):
+        t = dict(self.work)
+        self.destroy()
+        self.app.after(40, lambda: self.app.apply_theme(t))
+
+
 class App(ctk.CTk):
     def __init__(self):
         if os.name == "nt":
@@ -446,7 +656,12 @@ class App(ctk.CTk):
             except Exception:
                 pass
         ctk.set_appearance_mode("dark")
-        sc0 = load_cfg().get("scale", 100) / 100  # arayüz ölçeği (Ayarlar > Görünüm), açılışta uygulanır
+        cfg0 = load_cfg()
+        try:
+            set_theme(make_theme(*(parse_hex(cfg0["theme"][k]) for k in ("accent", "main", "fill"))))  # kayıtlı tema
+        except Exception:
+            pass
+        sc0 = cfg0.get("scale", 100) / 100  # arayüz ölçeği (Ayarlar > Görünüm), açılışta uygulanır
         ctk.set_widget_scaling(sc0)
         ctk.set_window_scaling(sc0)
         super().__init__(fg_color=BG)
@@ -467,6 +682,8 @@ class App(ctk.CTk):
             self.cfg["username"] = self.cfg["accounts"][0]
         elif self.cfg.get("ms"):
             self.cfg["use_ms"] = True
+        if str(self.cfg.get("bg", "auto")).startswith("assets/") and self.cfg["bg"] not in [q for _, q, _ in BUILTIN_BG]:
+            self.cfg["bg"] = "auto"  # kaldırılan eski arka plan
         self.title(APP)
         self.geometry(f"{W}x{H}")
         self.resizable(False, False)
@@ -482,11 +699,16 @@ class App(ctk.CTk):
         self.dirty, self.pack_hits, self.recent_done, self._server = True, None, False, None
         self.sessions = load_sessions()
         self.proc, self._stopped, self._shown, self._slide_id, self._ms_busy, self._del_armed = None, False, None, 0, False, False
+        self._build("home")
+        threading.Thread(target=self._fetch_versions, daemon=True).start()
+
+    def _build(self, page="home"):
         sf = self._get_window_scaling()
         self.grid_columnconfigure(0, minsize=int(SW * sf))
         self.grid_columnconfigure(1, weight=1)
         self.grid_columnconfigure(2, minsize=int(RW * sf))
         self.grid_rowconfigure(0, weight=1)
+        self._shown, self.dirty = None, True
         self._sidebar()
         self.content = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
         self.content.grid(row=0, column=1, sticky="nsew")
@@ -496,9 +718,29 @@ class App(ctk.CTk):
         self.toast = ctk.CTkLabel(self, text="", height=34, corner_radius=17, fg_color=PILL, text_color=TXT, font=self.f_s)
         self.refresh_chips()
         self.refresh_user()
-        self.show("home", False)
-        threading.Thread(target=self._fetch_versions, daemon=True).start()
-        threading.Thread(target=self._load_news, daemon=True).start()
+        self.show(page, False)
+        if self.busy:  # oyun çalışırken arayüz yeniden kurulduysa düğmeler doğru durumda kalsın
+            self.play.configure(state="disabled", text="●  Çalışıyor" if self.proc else "…")
+            self.stop_btn.configure(state="normal" if self.proc else "disabled")
+
+    def apply_theme(self, t):
+        """Seçilen 3 renkten paleti türetir, kaydeder ve arayüzü yeni renklerle yeniden kurar."""
+        self.cfg["theme"] = {k: parse_hex(t[k]) for k in ("accent", "main", "fill")}
+        save_cfg(self.cfg)
+        set_theme(make_theme(**self.cfg["theme"]))
+        page = self.cur
+        self._slide_id += 1
+        for attr in ("_rs", "_sid_after"):
+            if getattr(self, attr, None):
+                self.after_cancel(getattr(self, attr))
+                setattr(self, attr, None)
+        self.configure(fg_color=BG)
+        for w in self.winfo_children():
+            w.destroy()
+        self._build(page)
+
+    def theme_dialog(self):
+        ThemeDialog(self)
 
     # ---------- genel ----------
     def ui(self, fn):
@@ -567,7 +809,7 @@ class App(ctk.CTk):
         threading.Thread(target=run, daemon=True).start()
 
     def _btn(self, p, text, cmd, w=100, kind="soft"):
-        st = {"soft": (CARD2, "#26335c", TXT), "acc": (ACC, ACC_H, "#04101c"), "white": ("#ffffff", "#dbe6f5", "#0a0e1a"), "red": (CARD2, RED, TXT)}[kind]
+        st = {"soft": (CARD2, HOV2, TXT), "acc": (ACC, ACC_H, ONACC), "white": ("#ffffff", "#dbe6f5", "#0a0e1a"), "red": (CARD2, RED, TXT)}[kind]
         return ctk.CTkButton(p, text=text, width=w, height=36, corner_radius=18, fg_color=st[0], hover_color=st[1], text_color=st[2], font=self.f_b, command=cmd)
 
     def _head(self, p, title, sub=""):
@@ -587,9 +829,7 @@ class App(ctk.CTk):
 
     def show(self, name, animate=True):
         old, self.cur = self._shown, name
-        for k, b in self.nav.items():
-            on = k == name
-            b.configure(fg_color=CARD2 if on else "transparent", text_color=ACC if on else TXT, border_width=1 if on else 0)
+        self._nav_to(name, animate and old is not None)
         if name == "home":
             self.toast.place_forget()
             self._arm_slide()
@@ -633,7 +873,7 @@ class App(ctk.CTk):
         def step(i):
             if sid != self._slide_id:
                 return
-            e = 1 - (1 - i / n) ** 3  # ease-out
+            e = ease_out(i / n)
             po.place(x=0, y=int(-sign * hh * e), relwidth=1, relheight=1)
             pn.place(x=0, y=int(sign * hh * (1 - e)), relwidth=1, relheight=1)
             if i < n:
@@ -651,18 +891,65 @@ class App(ctk.CTk):
         logo = ctk.CTkImage(Image.open(res("assets/logo.png")), size=(44, 44))
         ctk.CTkLabel(sb, text="  AEXIS", image=logo, compound="left", font=ctk.CTkFont("Segoe UI", 21, "bold"), text_color=TXT).pack(anchor="w", padx=16, pady=(20, 0))
         ctk.CTkLabel(sb, text="CLIENT", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=ACC).pack(anchor="w", padx=22, pady=(0, 14))
-        self.nav = {}
-        for k, g, t in NAV:
-            b = ctk.CTkButton(sb, text=f"{g}   {t}", anchor="w", height=42, corner_radius=21, fg_color="transparent", hover_color=CARD,
-                              border_color=ACC, text_color=TXT, font=ctk.CTkFont("Segoe UI", 14, "bold"), command=lambda k=k: self.show(k))
-            b.pack(fill="x", padx=12, pady=2)
-            self.nav[k] = b
+        sf = self._get_window_scaling()
+        self._nrow, self._nh, self._npad = int(NAV_ROW * sf), int(NAV_H * sf), int(NAV_PAD * sf)
+        nw = int((SW - 24) * sf)
+        self.navcv = Canvas(sb, width=nw, height=len(NAV) * self._nrow + 2 * self._npad, bg=SIDE, highlightthickness=0, bd=0)
+        self.navcv.pack(padx=12, pady=2)
+        self._ind_img = self._pill_img(nw, self._nh, sf)
+        self._ind = self.navcv.create_image(0, self._npad, image=self._ind_img, anchor="nw", state="hidden")
+        self._nav_anim, self._nav_y = 0, float(self._npad)
+        fnt = ctk.CTkFont("Segoe UI", int(14 * sf), "bold")
+        self._nav_txt = {}
+        for i, (k, g, t) in enumerate(NAV):
+            self._nav_txt[k] = self.navcv.create_text(int(20 * sf), nav_y(i, self._nrow, self._npad) + self._nh // 2, text=f"{g}   {t}", anchor="w", font=fnt, fill=TXT)
+        self.navcv.bind("<Button-1>", self._nav_click)
+        self.navcv.bind("<Motion>", lambda e: self.navcv.config(cursor="hand2" if nav_index(e.y, self._nrow, self._npad, len(NAV)) is not None else ""))
         ctk.CTkFrame(sb, height=1, fg_color=EDGE).pack(fill="x", padx=18, pady=(12, 0))
         ctk.CTkLabel(sb, text="PROFİLLER", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=MUT).pack(anchor="w", padx=22, pady=(12, 4))
         self.chip_box = ctk.CTkFrame(sb, fg_color="transparent")
         self.chip_box.pack(fill="x", padx=14)
         self.chip_lbl = ctk.CTkLabel(sb, text="", font=ctk.CTkFont("Segoe UI", 11), text_color=MUT, anchor="w")
         self.chip_lbl.pack(fill="x", padx=22, pady=(4, 0))
+
+    def _pill_img(self, w, h, sf):
+        S = 4
+        im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        box = (0, 0, w * S - 1, h * S - 1)
+        d.rounded_rectangle(box, radius=h * S // 2, fill=_rgb(CARD2) + (255,))
+        d.rounded_rectangle(box, radius=h * S // 2, outline=_rgb(ACC) + (255,), width=max(1, int(S * sf)))
+        return ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
+
+    def _nav_click(self, e):
+        i = nav_index(e.y, self._nrow, self._npad, len(NAV))
+        if i is not None:
+            self.show(NAV[i][0])
+
+    def _nav_to(self, name, animate=True):
+        """Etkin öğenin kutusu menüde yumuşakça kayar; menüde olmayan sayfada (profil) gizlenir."""
+        for k, tid in self._nav_txt.items():
+            self.navcv.itemconfigure(tid, fill=ACC if k == name else TXT)
+        self._nav_anim += 1
+        keys = [k for k, _, _ in NAV]
+        if name not in keys:
+            self.navcv.itemconfigure(self._ind, state="hidden")
+            return
+        ty, y0, aid = float(nav_y(keys.index(name), self._nrow, self._npad)), self._nav_y, self._nav_anim
+        self.navcv.itemconfigure(self._ind, state="normal")
+
+        def step(i):
+            if aid != self._nav_anim:
+                return
+            self._nav_y = y0 + (ty - y0) * ease_out(i / 14)
+            self.navcv.coords(self._ind, 0, self._nav_y)
+            if i < 14:
+                self.after(15, lambda: step(i + 1))
+        if animate and y0 != ty:
+            step(1)
+        else:
+            self._nav_y = ty
+            self.navcv.coords(self._ind, 0, ty)
 
     def refresh_chips(self):
         for w in self.chip_box.winfo_children():
@@ -750,7 +1037,7 @@ class App(ctk.CTk):
         row.pack(fill="x", padx=12)
         self.acc_av = ctk.CTkLabel(row, text="", width=44, height=44, image=self.ph_user())
         self.acc_av.pack(side="left", padx=(10, 8), pady=10)
-        self.acc_menu_btn = ctk.CTkButton(row, text="▾", width=34, height=34, corner_radius=17, fg_color=CARD2, hover_color="#26335c",
+        self.acc_menu_btn = ctk.CTkButton(row, text="▾", width=34, height=34, corner_radius=17, fg_color=CARD2, hover_color=HOV2,
                                           text_color=TXT, font=ctk.CTkFont("Segoe UI", 14, "bold"), command=self.acc_menu)
         self.acc_menu_btn.pack(side="right", padx=(0, 10))  # önce sağa yaslanır, yazı sıkıştırmasın
         col = ctk.CTkFrame(row, fg_color="transparent")
@@ -759,14 +1046,8 @@ class App(ctk.CTk):
         self.acc_name.pack(anchor="w")
         self.acc_type = ctk.CTkLabel(col, text="", font=self.f_s, text_color=MUT, anchor="w")
         self.acc_type.pack(anchor="w")
-        self.ms_btn = ctk.CTkButton(c2, text="", height=40, corner_radius=20, fg_color=ACC, hover_color=ACC_H, text_color="#04101c", font=self.f_b)
+        self.ms_btn = ctk.CTkButton(c2, text="", height=40, corner_radius=20, fg_color=ACC, hover_color=ACC_H, text_color=ONACC, font=self.f_b)
         self.ms_btn.pack(fill="x", padx=12, pady=(10, 14))
-        c3 = ctk.CTkFrame(r, fg_color=CARD, corner_radius=20)
-        c3.pack(fill="x", padx=4, pady=6)
-        ctk.CTkLabel(c3, text="Haberler", font=self.f_b, text_color=TXT).pack(anchor="w", padx=16, pady=(14, 4))
-        self.news_box = ctk.CTkFrame(c3, fg_color="transparent")
-        self.news_box.pack(fill="x", padx=14, pady=(0, 12))
-        ctk.CTkLabel(self.news_box, text="Yükleniyor…", font=self.f_s, text_color=MUT).pack(anchor="w")
         c4 = ctk.CTkFrame(r, fg_color=CARD, corner_radius=20)
         c4.pack(fill="x", padx=4, pady=6)
         ctk.CTkLabel(c4, text="Hızlı erişim", font=self.f_b, text_color=TXT).pack(anchor="w", padx=16, pady=(14, 6))
@@ -790,9 +1071,9 @@ class App(ctk.CTk):
         self.acc_type.configure(text="Microsoft" if self.cfg.get("use_ms") and self.cfg.get("ms") else ("Ana hesap" if main else "Çevrimdışı"))
         self.load_icon(self._head_url(n, 44), self.acc_av, 44)
         if self.cfg.get("ms"):
-            self.ms_btn.configure(text="Hesapları yönet", fg_color=CARD2, hover_color="#26335c", text_color=TXT, command=lambda: self.show("player"))
+            self.ms_btn.configure(text="Hesapları yönet", fg_color=CARD2, hover_color=HOV2, text_color=TXT, command=lambda: self.show("player"))
         else:
-            self.ms_btn.configure(text="Microsoft hesabını bağla", fg_color=ACC, hover_color=ACC_H, text_color="#04101c", command=self.ms_login)
+            self.ms_btn.configure(text="Microsoft hesabını bağla", fg_color=ACC, hover_color=ACC_H, text_color=ONACC, command=self.ms_login)
         for w in self.gs_box.winfo_children():
             w.destroy()
         for txt, done, cmd in [("İlk profilini oluştur", len(self.cfg["profiles"]) > 0, None),
@@ -805,7 +1086,7 @@ class App(ctk.CTk):
                 lab.bind("<Button-1>", lambda e, cmd=cmd: cmd())
 
     def acc_menu(self):
-        m = Menu(self, tearoff=0, bg=CARD, fg=TXT, activebackground=ACC, activeforeground="#04101c", bd=0, font=("Segoe UI", 10))
+        m = Menu(self, tearoff=0, bg=CARD, fg=TXT, activebackground=ACC, activeforeground=ONACC, bd=0, font=("Segoe UI", 10))
         for a in self.cfg.get("accounts", []):
             m.add_command(label=f"{a}   (Çevrimdışı)", command=lambda a=a: self.login_account(a))
         if self.cfg.get("ms"):
@@ -814,32 +1095,6 @@ class App(ctk.CTk):
             m.add_separator()
         m.add_command(label="Hesapları yönet…", command=lambda: self.show("player"))
         m.tk_popup(self.acc_menu_btn.winfo_rootx(), self.acc_menu_btn.winfo_rooty() + self.acc_menu_btn.winfo_height())
-
-    def _load_news(self):
-        try:
-            ents = http("https://launchercontent.mojang.com/v2/javaPatchNotes.json").get("entries", [])[:4]
-        except Exception:
-            ents = []
-        self.ui(lambda: self._news(ents))
-
-    def _news(self, ents):
-        for w in self.news_box.winfo_children():
-            w.destroy()
-        if not ents:
-            ctk.CTkLabel(self.news_box, text="Haberler yüklenemedi.", font=self.f_s, text_color=MUT).pack(anchor="w")
-        for e in ents:
-            v, typ = str(e.get("version", "")), e.get("type", "release")
-            slug = v.replace(".", "-") if typ == "release" else v.lower().replace(" ", "-")
-            url = f"https://www.minecraft.net/en-us/article/minecraft-{'java-edition' if typ == 'release' else 'snapshot'}-{slug}"
-            card = ctk.CTkFrame(self.news_box, fg_color=BG, corner_radius=14, cursor="hand2")
-            card.pack(fill="x", pady=4)
-            t = ctk.CTkLabel(card, text=str(e.get("title", v))[:42], font=ctk.CTkFont("Segoe UI", 12, "bold"), text_color=TXT, anchor="w", justify="left", wraplength=200)
-            t.pack(fill="x", padx=12, pady=(10, 0))
-            d = str(e.get("shortText", ""))
-            x = ctk.CTkLabel(card, text=d[:70] + ("…" if len(d) > 70 else ""), font=ctk.CTkFont("Segoe UI", 11), text_color=MUT, anchor="w", justify="left", wraplength=200)
-            x.pack(fill="x", padx=12, pady=(0, 10))
-            for w in (card, t, x):
-                w.bind("<Button-1>", lambda ev, u=url: webbrowser.open(u))
 
     def refresh_ver(self):
         self.ver_btn.configure(text=f"{self.cfg['version']}  ▾")
@@ -859,7 +1114,7 @@ class App(ctk.CTk):
         for i, v in enumerate(self.versions or [self.cfg["version"]]):
             cur = v == self.cfg["version"]
             ctk.CTkButton(fr, text=v, height=34, corner_radius=17, fg_color=ACC if cur else CARD, hover_color=ACC_H if cur else CARD2,
-                          text_color="#04101c" if cur else TXT, command=lambda v=v: (self.set_version(v), win.destroy())
+                          text_color=ONACC if cur else TXT, command=lambda v=v: (self.set_version(v), win.destroy())
                           ).grid(row=i // 4, column=i % 4, padx=4, pady=4, sticky="ew")
 
     def set_version(self, v):
@@ -890,17 +1145,17 @@ class App(ctk.CTk):
         self.bar.pack(anchor="w", padx=24, pady=(8, 14))
         r2 = ctk.CTkFrame(p, fg_color="transparent")
         r2.pack(padx=18, pady=(0, 10))
-        self.ver_btn = ctk.CTkButton(r2, width=124, height=58, corner_radius=29, fg_color=CARD2, hover_color="#26335c", font=self.f_b, command=self.pick_version)
+        self.ver_btn = ctk.CTkButton(r2, width=124, height=58, corner_radius=29, fg_color=CARD2, hover_color=HOV2, font=self.f_b, command=self.pick_version)
         self.ver_btn.pack(side="left")
         self.play = ctk.CTkButton(r2, text="▶   OYNA", width=252, height=58, corner_radius=29, fg_color=ACC, hover_color=ACC_H,
-                                  text_color="#04101c", font=ctk.CTkFont("Segoe UI", 19, "bold"), command=self.start)
+                                  text_color=ONACC, font=ctk.CTkFont("Segoe UI", 19, "bold"), command=self.start)
         self.play.pack(side="left", padx=(10, 0))
         r3 = ctk.CTkFrame(p, fg_color="transparent")
         r3.pack(padx=18, pady=(0, 18))
         self.stop_btn = ctk.CTkButton(r3, text="■  Durdur", width=190, height=42, corner_radius=21, fg_color=CARD2, hover_color=RED,
                                       font=self.f_b, state="disabled", command=self.stop_game)
         self.stop_btn.pack(side="left")
-        ctk.CTkButton(r3, text="▤  Logları görüntüle", width=206, height=42, corner_radius=21, fg_color=CARD2, hover_color="#26335c",
+        ctk.CTkButton(r3, text="▤  Logları görüntüle", width=206, height=42, corner_radius=21, fg_color=CARD2, hover_color=HOV2,
                       font=self.f_b, command=self.open_game_logs).pack(side="left", padx=(10, 0))
         self.panel = p
         self._draw_home()
@@ -914,7 +1169,7 @@ class App(ctk.CTk):
         try:
             img = Image.open(bg_file(path)).convert("RGBA")
         except Exception:
-            img = Image.open(res("assets/bg1.jpg")).convert("RGBA")
+            img = Image.open(res("assets/pvp_duel.jpg")).convert("RGBA")
         cw, ch = self.cw, self.ch
         img = cover(img, cw, ch)
         v = Image.linear_gradient("L").resize((cw, ch)).point(lambda p: int(p * 0.62))
@@ -947,6 +1202,7 @@ class App(ctk.CTk):
         if self.cfg["bg"] != "auto" or self.cur != "home" or len(lst) < 2:
             return
         self.slide_i = (self.slide_i + 1) % len(lst)
+        self._hero(lst[self.slide_i])
         self._fade(self._bgrgb, self._frame(lst[self.slide_i]), 1)
 
     def _fade(self, a, b, i):
@@ -977,14 +1233,18 @@ class App(ctk.CTk):
         self._bg = ImageTk.PhotoImage(self._bgrgb)
         self._bg_item = cv.create_image(0, 0, image=self._bg, anchor="nw")
         big = ctk.CTkFont("Segoe UI", int(70 * f), "bold")
-        cv.create_text(int(67 * f), self.ch - int(357 * f), text="AEXIS", font=big, fill="#0a2a48", anchor="w")
-        cv.create_text(int(64 * f), self.ch - int(360 * f), text="AEXIS", font=big, fill="#ffffff", anchor="w")
+        cv.create_text(int(67 * f), self.ch - int(357 * f), text="AEXIS", font=big, fill="#0a2a48", anchor="w", tags="hero")
+        cv.create_text(int(64 * f), self.ch - int(360 * f), text="AEXIS", font=big, fill="#ffffff", anchor="w", tags="hero")
         mode = "Fabric" if self.cfg["fabric"] else "Vanilla"
-        cv.create_text(int(66 * f), self.ch - int(306 * f), text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", int(16 * f)), fill="#e3f1ff", anchor="w")
+        cv.create_text(int(66 * f), self.ch - int(306 * f), text="Minecraft'ı kendi tarzınla başlat", font=ctk.CTkFont("Segoe UI", int(16 * f)), fill="#e3f1ff", anchor="w", tags="hero")
         cv.create_text(int(66 * f), self.ch - int(278 * f), text=f"{self.cfg['version']} · {mode} · {self.cfg['ram_mb']} MB RAM", font=ctk.CTkFont("Segoe UI", int(13 * f), "bold"), fill="#6fcfff", anchor="w")
         cv.create_window(int(40 * f), self.ch - int(40 * f), anchor="sw", window=self.panel)
+        self._hero(self._bg_choice())
         self.after(120, self._tint)
         self._arm_slide()
+
+    def _hero(self, path):
+        self.cv.itemconfigure("hero", state="hidden" if has_logo(path) else "normal")  # görselde AEXIS logosu varsa üstüne yazma
 
     def _tint(self):
         """Hap köşelerini altındaki arka plan rengine uydurur (CTk gerçek saydamlık desteklemiyor)."""
@@ -1026,6 +1286,7 @@ class App(ctk.CTk):
         self._btn(row, "Sürümü değiştir", self.pick_version, 150).pack(side="left", padx=(0, 8))
         self._btn(row, "Mods klasörü", lambda: self.open_dir(os.path.join(inst_dir(self.cfg), "mods")), 130).pack(side="left", padx=(0, 8))
         self._btn(row, "Loglar", self.open_game_logs, 90).pack(side="left", padx=(0, 8))
+        self._btn(row, "Aexis Paketi", lambda: self.show("client"), 120).pack(side="left", padx=(0, 8))
         self.pf_del = self._btn(row, "Profili sil", self.del_profile, 120, "red")
         self.pf_del.pack(side="right")
         ctk.CTkLabel(f, text="İçerik", font=self.f_b, text_color=TXT).pack(anchor="w", padx=24, pady=(14, 2))
@@ -1191,7 +1452,7 @@ class App(ctk.CTk):
     def set_cat(self, slug, go=True):
         self.cat = slug
         for s, b in self.chips.items():
-            b.configure(fg_color=ACC if s == slug else CARD, text_color="#04101c" if s == slug else TXT, hover_color=ACC_H if s == slug else CARD2)
+            b.configure(fg_color=ACC if s == slug else CARD, text_color=ONACC if s == slug else TXT, hover_color=ACC_H if s == slug else CARD2)
         if go:
             self.search(True)
 
@@ -1348,7 +1609,7 @@ class App(ctk.CTk):
         self.tabs[n].pack(fill="both", expand=True, padx=14)
         for k, b in self.tab_btns.items():
             on = k == n
-            b.configure(fg_color=ACC if on else CARD, text_color="#04101c" if on else TXT, hover_color=ACC_H if on else CARD2)
+            b.configure(fg_color=ACC if on else CARD, text_color=ONACC if on else TXT, hover_color=ACC_H if on else CARD2)
         if n == "Görünüm":
             self.refresh_bg_picker()
 
@@ -1415,7 +1676,7 @@ class App(ctk.CTk):
     def _set_res(self, mode, save=True):
         self.cfg["res_mode"] = mode
         for m, b in self.res_btns.items():
-            b.configure(fg_color=ACC if m == mode else CARD2, text_color="#04101c" if m == mode else TXT, hover_color=ACC_H if m == mode else "#26335c")
+            b.configure(fg_color=ACC if m == mode else CARD2, text_color=ONACC if m == mode else TXT, hover_color=ACC_H if m == mode else HOV2)
         for e, v in ((self.res_w, self.cfg["res_w"]), (self.res_h, self.cfg["res_h"])):
             e.configure(state="normal")
             e.delete(0, "end")
@@ -1456,6 +1717,8 @@ class App(ctk.CTk):
             self._btn(c, "AÇ", fn, 90).pack(side="right", padx=20)
 
     def _tab_look(self, pg):
+        c0, _ = self._srow(pg, "Tema", "Buton, ana renk ve dolgu renklerini renk paletinden seç")
+        self._btn(c0, "Tema ayarla", self.theme_dialog, 130, "acc").pack(side="right", padx=20)
         card = ctk.CTkFrame(pg, fg_color=CARD, corner_radius=18)
         card.pack(fill="x", padx=6, pady=5)
         ctk.CTkLabel(card, text="Arka plan", font=self.f_b, text_color=TXT).pack(anchor="w", padx=20, pady=(16, 2))
@@ -1466,26 +1729,43 @@ class App(ctk.CTk):
         row.pack(anchor="w", padx=20, pady=(0, 16))
         self._btn(row, "Kendi görselim…", self.custom_bg, 150).pack(side="left", padx=(0, 8))
         self._btn(row, "Arka plan klasörü", lambda: self.open_dir(BG_DIR), 160).pack(side="left")
-        c, self.scale_sub = self._srow(pg, "Arayüz ölçeği", "Menüleri büyütür/küçültür. Yeniden başlatınca uygulanır.")
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        opts = [v for v in (80, 90, 100, 110, 125, 150) if (W * v / 100 <= sw and H * v / 100 <= sh - 60) or v == self.cfg["scale"]]
-        self.scale_btns = {}
+        c, self.scale_sub = self._srow(pg, "Arayüz ölçeği", f"%{SCALE_MIN}–%{SCALE_MAX} arası, 1'er adım. Yeniden başlatınca uygulanır.", wrap=230)
         w = ctk.CTkFrame(c, fg_color="transparent")
         w.pack(side="right", padx=20)
         self._btn(w, "Yeniden başlat", self.restart, 118, "acc").pack(side="right", padx=(8, 0))
-        for v in reversed(opts):
-            b = ctk.CTkButton(w, text=f"%{v}", width=48, height=34, corner_radius=17, font=self.f_s, command=lambda v=v: self._set_scale(v))
-            b.pack(side="right", padx=2)
-            self.scale_btns[v] = b
-        self._set_scale(self.cfg["scale"], note=False)
+        self.scale_ent = ctk.CTkEntry(w, width=54, height=34, corner_radius=17, justify="center", fg_color=BG, border_color=CARD2)
+        self.scale_ent.pack(side="right", padx=(8, 0))
+        self.scale_sl = ctk.CTkSlider(w, from_=SCALE_MIN, to=SCALE_MAX, number_of_steps=SCALE_MAX - SCALE_MIN, width=150, progress_color=ACC,
+                                      button_color=ACC_H, command=self._slide_scale)
+        self.scale_sl.pack(side="right")
+        self.scale_sl.set(self.cfg["scale"])
+        self.scale_ent.insert(0, str(self.cfg["scale"]))
+        self.scale_ent.bind("<Return>", self._type_scale)
+        self.scale_ent.bind("<FocusOut>", self._type_scale)
 
-    def _set_scale(self, v, note=True):
+    def _slide_scale(self, v):
+        v = int(round(v))
+        self.scale_ent.delete(0, "end")
+        self.scale_ent.insert(0, str(v))
+        self._set_scale(v)
+
+    def _type_scale(self, e=None):
+        try:
+            v = parse_scale(self.scale_ent.get())
+        except ValueError as err:
+            self.scale_sub.configure(text=str(err), text_color=RED)
+            self.scale_ent.delete(0, "end")
+            self.scale_ent.insert(0, str(self.cfg["scale"]))
+            return
+        self.scale_sl.set(v)
+        self._set_scale(v)
+
+    def _set_scale(self, v):
         self.cfg["scale"] = v
         save_cfg(self.cfg)
-        for k, b in self.scale_btns.items():
-            b.configure(fg_color=ACC if k == v else CARD2, text_color="#04101c" if k == v else TXT, hover_color=ACC_H if k == v else "#26335c")
-        if note:
-            self.scale_sub.configure(text=f"%{v} kaydedildi — uygulamak için Yeniden başlat'a bas.", text_color=ACC)
+        fit = W * v / 100 <= self.winfo_screenwidth() and H * v / 100 <= self.winfo_screenheight() - 40
+        self.scale_sub.configure(text=f"%{v} kaydedildi — uygulamak için Yeniden başlat'a bas." + ("" if fit else " Bu ölçek ekranına sığmayabilir."),
+                                 text_color=ACC if fit else RED)
 
     def restart(self):
         subprocess.Popen([sys.executable] + ([] if getattr(sys, "frozen", False) else [os.path.abspath(sys.argv[0])]))
@@ -1517,11 +1797,11 @@ class App(ctk.CTk):
     def refresh_bg_picker(self):
         for w in self.bg_grid.winfo_children():
             w.destroy()
-        items = [("Otomatik (slayt)", "auto", BUILTIN_BG[2][1])] + [(n, p, p) for n, p in bg_list()]
+        items = [("Otomatik (slayt)", "auto", BUILTIN_BG[0][1])] + [(n, p, p) for n, p in bg_list()]
         for i, (n, p, tp) in enumerate(items):
             on = self.cfg["bg"] == p
             ctk.CTkButton(self.bg_grid, text=n[:18], image=self._thumb(tp), compound="top", width=150, height=112, corner_radius=18,
-                          fg_color=ACC if on else CARD2, hover_color=ACC_H if on else "#26335c", text_color="#04101c" if on else TXT,
+                          fg_color=ACC if on else CARD2, hover_color=ACC_H if on else HOV2, text_color=ONACC if on else TXT,
                           font=self.f_s, command=lambda p=p: self.set_bg(p)).grid(row=i // 4, column=i % 4, padx=4, pady=4)
 
     # ---------- Microsoft hesabı bağlama ----------
@@ -1749,7 +2029,7 @@ class App(ctk.CTk):
                 ctk.CTkLabel(c, text="ANA HESAP", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=ACC, fg_color=CARD2, corner_radius=12, width=86, height=24).pack(side="left", padx=10)
             self._btn(c, "Sil", lambda n=n: self.del_account(n), 70, "red").pack(side="right", padx=(6, 14))
             if n == cur and not use_ms:
-                ctk.CTkLabel(c, text="AKTİF", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#04101c", fg_color=ACC, corner_radius=18, width=84, height=36).pack(side="right")
+                ctk.CTkLabel(c, text="AKTİF", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=ONACC, fg_color=ACC, corner_radius=18, width=84, height=36).pack(side="right")
             else:
                 self._btn(c, "Giriş", lambda n=n: self.login_account(n), 84, "acc").pack(side="right")
         ctk.CTkLabel(self.acc_box, text="Microsoft", font=self.f_b, text_color=TXT).pack(anchor="w", padx=6, pady=(14, 2))
@@ -1762,7 +2042,7 @@ class App(ctk.CTk):
             ctk.CTkLabel(c, text="MICROSOFT", font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color="#04101c", fg_color="#7fe0a8", corner_radius=12, width=86, height=24).pack(side="left", padx=10)
             self._btn(c, "Çıkış", self.ms_logout, 80, "red").pack(side="right", padx=(6, 14))
             if use_ms:
-                ctk.CTkLabel(c, text="AKTİF", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#04101c", fg_color=ACC, corner_radius=18, width=84, height=36).pack(side="right")
+                ctk.CTkLabel(c, text="AKTİF", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=ONACC, fg_color=ACC, corner_radius=18, width=84, height=36).pack(side="right")
             else:
                 self._btn(c, "Giriş", self.login_ms, 84, "acc").pack(side="right")
         else:

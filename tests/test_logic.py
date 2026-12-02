@@ -80,3 +80,72 @@ def test_jvm_args_ram_in_mb_and_unlock_first():
 def test_jvm_args_small_ram_and_extra_and_off():
     a = L.build_jvm_args(1024, False, "-Dfoo=bar -XX:+UseZGC")
     assert a == ["-Xmx1024M", "-Xms1024M", "-Dfoo=bar", "-XX:+UseZGC"]
+
+
+# --- sol menü: kayan vurgu ---
+def test_ease_out_monotonic_and_bounds():
+    xs = [L.ease_out(i / 10) for i in range(11)]
+    assert xs[0] == 0 and xs[-1] == 1 and all(a <= b for a, b in zip(xs, xs[1:]))
+    assert L.ease_out(0.5) > 0.5  # başta hızlı, sonda yavaşlar
+
+def test_nav_y_and_hit_test():
+    assert L.nav_y(0, 46, 4) == 4 and L.nav_y(5, 46, 4) == 234
+    assert L.nav_index(4, 46, 4, 7) == 0 and L.nav_index(49, 46, 4, 7) == 0
+    assert L.nav_index(50, 46, 4, 7) == 1 and L.nav_index(4 + 46 * 6 + 10, 46, 4, 7) == 6
+    assert L.nav_index(3, 46, 4, 7) is None and L.nav_index(4 + 46 * 7, 46, 4, 7) is None
+
+
+# --- arayüz ölçeği: 80-150, 1'er adım ---
+def test_parse_scale_any_integer_in_range():
+    assert (L.SCALE_MIN, L.SCALE_MAX) == (80, 150)
+    assert L.parse_scale("91") == 91 and L.parse_scale(" 150 ") == 150 and L.parse_scale("80") == 80 and L.parse_scale("92%") == 92
+
+def test_parse_scale_rejects_out_of_range_and_garbage():
+    for bad in ["79", "151", "abc", "", "90.5", "-90"]:
+        with pytest.raises(ValueError):
+            L.parse_scale(bad)
+
+
+# --- tema: renk paleti ---
+def test_parse_hex():
+    assert L.parse_hex("#2BB6FF") == "#2bb6ff" and L.parse_hex("2bb6ff") == "#2bb6ff" and L.parse_hex("#fa0") == "#ffaa00"
+    for bad in ["", "#12", "#gggggg", "12345"]:
+        with pytest.raises(ValueError):
+            L.parse_hex(bad)
+
+def test_hsv_roundtrip():
+    h, s, v = L.hex_to_hsv(L.hsv_to_hex(0.7, 0.9, 1.0))
+    assert abs(h - 0.7) < 0.01 and abs(s - 0.9) < 0.02 and abs(v - 1.0) < 0.01
+
+def test_on_accent_text_contrast():
+    assert L.on_accent("#2bb6ff") == "#04101c"  # parlak vurgu -> koyu yazı
+    assert L.on_accent("#3b1a8f") == "#ffffff"  # koyu vurgu -> beyaz yazı
+
+def _close(a, b, tol=14):
+    return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= tol for i in (1, 3, 5))
+
+def test_make_theme_default_reproduces_current_look():
+    t = L.make_theme("#2bb6ff", "#0a0e1a", "#131a2d")
+    assert t["BG"] == "#0a0e1a" and t["CARD"] == "#131a2d" and t["ACC"] == "#2bb6ff"
+    for k, v in {"SIDE": "#0d1322", "CARD2": "#1b2542", "HOV2": "#26335c", "EDGE": "#222b44", "ACC_H": "#6fcfff", "PILL": "#0c1120"}.items():
+        assert _close(t[k], v), (k, t[k], v)
+
+def test_make_theme_on_pure_black_keeps_layers_distinct():
+    t = L.make_theme("#ff4d5e", "#000000", "#000000")
+    assert t["CARD2"] != t["CARD"] and t["EDGE"] != t["CARD"]
+
+def test_three_presets_are_valid():
+    assert len(L.THEMES) == 3
+    for th in L.THEMES.values():
+        L.make_theme(L.parse_hex(th["accent"]), L.parse_hex(th["main"]), L.parse_hex(th["fill"]))
+
+
+# --- arka planlar ---
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def test_builtin_backgrounds_exist_old_ones_gone():
+    paths = [p for _, p, _ in L.BUILTIN_BG]
+    assert len(paths) == 11 and all(os.path.isfile(os.path.join(ROOT, p)) for p in paths)
+    assert not any(x in p for p in paths for x in ("bg1", "bg2", "bg_nether", "bg_end", "bg_cave"))
+    assert sum(1 for _, _, logo in L.BUILTIN_BG if logo) == 5  # içinde AEXIS logosu olanlar
+    assert L.has_logo("assets/aexis_mor_voxel.jpg") and not L.has_logo("assets/pvp_duel.jpg")
