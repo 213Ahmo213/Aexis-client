@@ -1,5 +1,5 @@
 ﻿; Aexis Client kurulum programı (Inno Setup 6)
-; Derleme: ISCC.exe /DMyAppVersion=1.0.0 installer\AexisClient.iss   ->  installer\Output\AexisClient-Setup.exe
+; Derleme: ISCC.exe /DMyAppVersion=1.0.0 installer\AexisClient.iss   ->  installer\Output\Aexis-Setup.exe
 #define MyAppName "Aexis Client"
 #define MyAppExe "AexisClient.exe"
 #ifndef MyAppVersion
@@ -18,7 +18,7 @@ UsePreviousAppDir=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
-OutputBaseFilename=AexisClient-Setup
+OutputBaseFilename=Aexis-Setup
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 ArchitecturesAllowed=x64compatible

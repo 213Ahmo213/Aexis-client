@@ -731,6 +731,10 @@ class App(ctk.CTk):
         self.cfg["theme"] = {k: parse_hex(t[k]) for k in ("accent", "main", "fill")}
         save_cfg(self.cfg)
         set_theme(make_theme(**self.cfg["theme"]))
+        self._rebuild()
+
+    def _rebuild(self):
+        """Arayüzü olduğu sayfada baştan kurar (tema / ölçek değişince)."""
         page = self.cur
         self._slide_id += 1
         for attr in ("_rs", "_sid_after"):
@@ -1118,7 +1122,7 @@ class App(ctk.CTk):
         for i, v in enumerate(self.versions or [self.cfg["version"]]):
             cur = v == self.cfg["version"]
             rp = 12 if i % COLS == COLS - 1 else 5  # son sütun scrollbar'ın altına girmesin
-            ctk.CTkButton(fr, text=v, height=34, corner_radius=17, fg_color=ACC if cur else CARD, hover_color=ACC_H if cur else CARD2,
+            ctk.CTkButton(fr, text=v, width=90, height=34, corner_radius=17, fg_color=ACC if cur else CARD, hover_color=ACC_H if cur else CARD2,
                           text_color=ONACC if cur else TXT, command=lambda v=v: (self.set_version(v), win.destroy())
                           ).grid(row=i // COLS, column=i % COLS, padx=(5, rp), pady=4, sticky="ew")
 
@@ -1734,10 +1738,9 @@ class App(ctk.CTk):
         row.pack(anchor="w", padx=20, pady=(0, 16))
         self._btn(row, "Kendi görselim…", self.custom_bg, 150).pack(side="left", padx=(0, 8))
         self._btn(row, "Arka plan klasörü", lambda: self.open_dir(BG_DIR), 160).pack(side="left")
-        c, self.scale_sub = self._srow(pg, "Arayüz ölçeği", f"%{SCALE_MIN}–%{SCALE_MAX} arası, 1'er adım. Yeniden başlatınca uygulanır.", wrap=230)
+        c, self.scale_sub = self._srow(pg, "Arayüz ölçeği", f"%{SCALE_MIN}–%{SCALE_MAX} arası, 1'er adım. Anında uygulanır.", wrap=230)
         w = ctk.CTkFrame(c, fg_color="transparent")
         w.pack(side="right", padx=20)
-        self._btn(w, "Yeniden başlat", self.restart, 118, "acc").pack(side="right", padx=(8, 0))
         self.scale_ent = ctk.CTkEntry(w, width=54, height=34, corner_radius=17, justify="center", fg_color=BG, border_color=CARD2)
         self.scale_ent.pack(side="right", padx=(8, 0))
         self.scale_sl = ctk.CTkSlider(w, from_=SCALE_MIN, to=SCALE_MAX, number_of_steps=SCALE_MAX - SCALE_MIN, width=150, progress_color=ACC,
@@ -1747,12 +1750,15 @@ class App(ctk.CTk):
         self.scale_ent.insert(0, str(self.cfg["scale"]))
         self.scale_ent.bind("<Return>", self._type_scale)
         self.scale_ent.bind("<FocusOut>", self._type_scale)
+        self.scale_sl.bind("<ButtonRelease-1>", self._release_scale, add="+")  # sürüklerken değil, bırakınca uygula
+        self._scale_fit(self.cfg["scale"])
 
     def _slide_scale(self, v):
-        v = int(round(v))
-        self.scale_ent.delete(0, "end")
-        self.scale_ent.insert(0, str(v))
-        self._set_scale(v)
+        self.scale_ent.delete(0, "end")  # sürüklerken sadece sayıyı göster
+        self.scale_ent.insert(0, str(int(round(v))))
+
+    def _release_scale(self, e=None):
+        self._set_scale(int(round(self.scale_sl.get())))
 
     def _type_scale(self, e=None):
         try:
@@ -1765,12 +1771,21 @@ class App(ctk.CTk):
         self.scale_sl.set(v)
         self._set_scale(v)
 
+    def _scale_fit(self, v):
+        fit = W * v / 100 <= self.winfo_screenwidth() and H * v / 100 <= self.winfo_screenheight() - 40
+        if not fit:
+            self.scale_sub.configure(text="Bu ölçek ekranına sığmayabilir.", text_color=RED)
+
     def _set_scale(self, v):
+        """Ölçeği kaydeder ve yeniden başlatmadan hemen uygular."""
+        if v == self.cfg["scale"]:
+            return
         self.cfg["scale"] = v
         save_cfg(self.cfg)
-        fit = W * v / 100 <= self.winfo_screenwidth() and H * v / 100 <= self.winfo_screenheight() - 40
-        self.scale_sub.configure(text=f"%{v} kaydedildi — uygulamak için Yeniden başlat'a bas." + ("" if fit else " Bu ölçek ekranına sığmayabilir."),
-                                 text_color=ACC if fit else RED)
+        ctk.set_widget_scaling(v / 100)
+        ctk.set_window_scaling(v / 100)
+        self.geometry(f"{W}x{H}")
+        self.after(30, self._rebuild)  # kaydırıcı kendi olayının içinde yok edilmesin
 
     def restart(self):
         subprocess.Popen([sys.executable] + ([] if getattr(sys, "frozen", False) else [os.path.abspath(sys.argv[0])]))
@@ -1805,7 +1820,7 @@ class App(ctk.CTk):
         items = [("Otomatik (slayt)", "auto", BUILTIN_BG[0][1])] + [(n, p, p) for n, p in bg_list()]
         for i, (n, p, tp) in enumerate(items):
             on = self.cfg["bg"] == p
-            ctk.CTkButton(self.bg_grid, text=n[:18], image=self._thumb(tp), compound="top", width=150, height=112, corner_radius=18,
+            ctk.CTkButton(self.bg_grid, text="", image=self._thumb(tp), width=150, height=92, corner_radius=18,
                           fg_color=ACC if on else CARD2, hover_color=ACC_H if on else HOV2, text_color=ONACC if on else TXT,
                           font=self.f_s, command=lambda p=p: self.set_bg(p)).grid(row=i // 4, column=i % 4, padx=4, pady=4)
 
