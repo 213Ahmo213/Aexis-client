@@ -58,19 +58,18 @@ os.makedirs(BG_DIR, exist_ok=True)
 LOG_DIR = os.path.join(DATA, "logs")
 LOG_FILE = os.path.join(LOG_DIR, "launch.log")
 START_WAIT = 15  # oyun bu süreden önce kapanırsa "açılamadı" sayılır
-BUILTIN_BG = [("PvP Düello", "assets/pvp_duel.jpg", False), ("Nether Köprüsü", "assets/pvp_koprusu.jpg", False),
-              ("Elytra Savaşı", "assets/pvp_elytra.jpg", False), ("Mor Voxel", "assets/aexis_mor_voxel.jpg", True),
+BUILTIN_BG = [("Mor Voxel", "assets/aexis_mor_voxel.jpg", True),
               ("Neon Dünya", "assets/aexis_neon_dunya.jpg", True), ("Neon Pixel", "assets/aexis_neon_pixel.jpg", True),
               ("Mor-Siyah", "assets/aexis_mor_siyah.jpg", True), ("Ay Vadisi", "assets/ay_vadisi.jpg", False),
               ("Aurora Gölü", "assets/aurora_golu.jpg", False), ("Kiraz Vadisi", "assets/kiraz_vadisi.jpg", False),
               ("Kızıl Ay", "assets/kizil_ay_kalesi.jpg", True)]  # 3. alan: görselin içinde AEXIS logosu var mı
 
-BG, SIDE, CARD, CARD2 = "#0a0e1a", "#0d1322", "#131a2d", "#1b2542"
-ACC, ACC_H, TXT, MUT, RED = "#2bb6ff", "#6fcfff", "#e8eefc", "#8794b5", "#e5484d"
+BG, SIDE, CARD, CARD2 = "#120a0c", "#181012", "#241417", "#361f24"
+ACC, ACC_H, TXT, MUT, RED = "#e23140", "#ec7983", "#e8eefc", "#8794b5", "#e5484d"
 W, H, SW, RW = 1340, 780, 236, 288
 CW, CH = W - SW - RW, H
-PILL, EDGE = "#0c1120", "#222b44"
-HOV2, ONACC = "#26335c", "#04101c"  # tema: kart üstü hover rengi, vurgu üstündeki yazı rengi
+PILL, EDGE = "#150d0f", "#3b2227"
+HOV2, ONACC = "#4a2c32", "#ffffff"  # tema: kart üstü hover rengi, vurgu üstündeki yazı rengi
 
 API = "https://api.modrinth.com/v2"
 UA = {"User-Agent": "AexisClient/1.0"}
@@ -81,8 +80,10 @@ SORTS = {"En çok indirilen": "downloads", "Takip edilen": "follows", "En yeni":
 PACK = ["fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "iris", "modmenu"]
 JVM_OPT = ["-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=200", "-XX:+DisableExplicitGC",
            "-XX:G1NewSizePercent=30", "-XX:G1ReservePercent=20"]
+RED_THEME = {"accent": "#e23140", "main": "#120a0c", "fill": "#241417"}  # varsayılan kızıl tema
+OLD_BLUE_THEME = {"accent": "#2bb6ff", "main": "#0a0e1a", "fill": "#131a2d"}  # eski varsayılan (migrasyon için)
 DEFAULTS = {"version": "1.21.1", "username": "Player", "fabric": True, "ram_mb": 4096, "jvm_opt": True, "extra_jvm": "",
-            "bg": "auto", "ms_client_id": "", "theme": {"accent": "#2bb6ff", "main": "#0a0e1a", "fill": "#131a2d"}, "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
+            "bg": "auto", "ms_client_id": "", "theme": dict(RED_THEME), "res_mode": "auto", "res_w": 1280, "res_h": 720, "scale": 100,
             "minimize": False, "autostart": False}
 
 
@@ -98,6 +99,8 @@ def load_cfg():
         c.update(saved)
         if "ram_mb" not in saved and "ram" in saved:  # eski GB ayarını MB'a çevir
             c["ram_mb"] = int(saved["ram"]) * 1024
+        if c.get("theme") == OLD_BLUE_THEME:  # tema hiç özelleştirilmemişse yeni kızıl varsayılana geç
+            c["theme"] = dict(RED_THEME)
     except Exception:
         pass
     return c
@@ -247,7 +250,7 @@ def nav_index(y, row, pad, n):
 SCALE_MIN, SCALE_MAX = 80, 150
 THEMES = {"Mavi": {"accent": "#2bb6ff", "main": "#0a0e1a", "fill": "#131a2d"},
           "Mor": {"accent": "#a259ff", "main": "#0d0a1a", "fill": "#1a1330"},
-          "Kızıl": {"accent": "#ff4d5e", "main": "#120a0c", "fill": "#241418"}}
+          "Kızıl": {"accent": "#e23140", "main": "#120a0c", "fill": "#241417"}}
 
 
 def parse_scale(text):
@@ -1100,22 +1103,24 @@ class App(ctk.CTk):
         self.ver_btn.configure(text=f"{self.cfg['version']}  ▾")
 
     def pick_version(self):
+        COLS = 4
         win = ctk.CTkToplevel(self, fg_color=BG)
         win.title("Sürüm seç")
-        win.geometry("440x480")
+        win.geometry("560x520")
         win.resizable(False, False)
         win.after(100, win.grab_set)
         ctk.CTkLabel(win, text="Sürüm seç", font=self.f_h, text_color=TXT).pack(pady=(18, 2))
         ctk.CTkLabel(win, text="Seçili profilin sürümü değişir.", font=self.f_s, text_color=MUT).pack()
         fr = ctk.CTkScrollableFrame(win, fg_color="transparent")
-        fr.pack(fill="both", expand=True, padx=14, pady=12)
-        for i in range(4):
-            fr.grid_columnconfigure(i, weight=1)
+        fr.pack(fill="both", expand=True, padx=(16, 6), pady=12)  # sağda scrollbar'a pay bırak
+        for i in range(COLS):
+            fr.grid_columnconfigure(i, weight=1, uniform="ver")  # tüm sütunlar eşit genişlik
         for i, v in enumerate(self.versions or [self.cfg["version"]]):
             cur = v == self.cfg["version"]
+            rp = 12 if i % COLS == COLS - 1 else 5  # son sütun scrollbar'ın altına girmesin
             ctk.CTkButton(fr, text=v, height=34, corner_radius=17, fg_color=ACC if cur else CARD, hover_color=ACC_H if cur else CARD2,
                           text_color=ONACC if cur else TXT, command=lambda v=v: (self.set_version(v), win.destroy())
-                          ).grid(row=i // 4, column=i % 4, padx=4, pady=4, sticky="ew")
+                          ).grid(row=i // COLS, column=i % COLS, padx=(5, rp), pady=4, sticky="ew")
 
     def set_version(self, v):
         self.cfg["version"] = v
@@ -1169,7 +1174,7 @@ class App(ctk.CTk):
         try:
             img = Image.open(bg_file(path)).convert("RGBA")
         except Exception:
-            img = Image.open(res("assets/pvp_duel.jpg")).convert("RGBA")
+            img = Image.open(res("assets/kizil_ay_kalesi.jpg")).convert("RGBA")
         cw, ch = self.cw, self.ch
         img = cover(img, cw, ch)
         v = Image.linear_gradient("L").resize((cw, ch)).point(lambda p: int(p * 0.62))

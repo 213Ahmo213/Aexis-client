@@ -145,7 +145,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def test_builtin_backgrounds_exist_old_ones_gone():
     paths = [p for _, p, _ in L.BUILTIN_BG]
-    assert len(paths) == 11 and all(os.path.isfile(os.path.join(ROOT, p)) for p in paths)
+    assert len(paths) == 8 and all(os.path.isfile(os.path.join(ROOT, p)) for p in paths)
     assert not any(x in p for p in paths for x in ("bg1", "bg2", "bg_nether", "bg_end", "bg_cave"))
+    assert not any(x in p for p in paths for x in ("pvp_duel", "pvp_koprusu", "pvp_elytra"))  # kaldırılan pvp görselleri
     assert sum(1 for _, _, logo in L.BUILTIN_BG if logo) == 5  # içinde AEXIS logosu olanlar
-    assert L.has_logo("assets/aexis_mor_voxel.jpg") and not L.has_logo("assets/pvp_duel.jpg")
+    assert L.has_logo("assets/aexis_mor_voxel.jpg") and not L.has_logo("assets/ay_vadisi.jpg")
